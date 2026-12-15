@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src wss://generativelanguage.googleapis.com">
+<title>Озвучка YouTube</title>
+<style>
+*{box-sizing:border-box}
+html{background:#101323;color:#f4f2ff;font:24px/1.3 "Segoe UI",Arial,sans-serif;font-size:clamp(20px,1.8vw,34px)}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 14% 31%,#25294a 0%,#161a30 42%,#101323 80%)}
+main{min-height:100vh;max-width:100em;margin:auto;padding:6vh 6vw 4vh;display:flex;flex-direction:column;justify-content:center}
+.stage{display:flex;align-items:center;justify-content:space-between;flex:1;padding:1.2em 0}
+.intro{width:46%;padding-right:1em}.intro p{max-width:24em;color:#c5c9e0;margin:.85em 0}
+h1{font-size:2.9em;font-size:clamp(48px,5.5vw,104px);line-height:1.02;letter-spacing:-.045em;margin:.45em 0 .3em;font-weight:700;overflow-wrap:break-word}
+.wave{height:2.65em;width:10.8em;display:flex;align-items:center;color:#b4aaff}
+.wave i{display:block;flex:1;min-height:3px;margin-right:.12em;border-radius:1em;background:currentColor}
+.wave i:nth-child(-n+10){opacity:.65}
+.desk{width:46%;padding:1.2em 1.35em;background:#1d2238;border:1px solid #444b6a;border-radius:.7em;box-shadow:0 1em 3em rgba(0,0,0,.15)}
+.controls label,.controls input,.controls select,.actions button{display:block;width:100%}
+label{font-weight:600;font-size:.9em;color:#e8e8ff;margin-bottom:.26em}
+input,select,button{font:inherit;border:2px solid #646c8c;border-radius:.28em;padding:.38em .65em;min-height:1.95em}
+input,select{background:#11172a;color:#fff;margin-bottom:.8em;min-width:0}
+option{color:#fff;background:#161b2b}
+button{background:#303852;color:#fff;margin-top:.4em;font-weight:600}
+button:disabled{opacity:.65}
+#start{background:#b8b0ff;color:#131329;border-color:#b8b0ff}
+:focus{outline:4px solid #ffda92;outline-offset:3px}
+[hidden]{display:none!important}
+#status{margin:.6em 0 0;line-height:1.35;color:#d2d5ef;overflow-wrap:break-word}
+#remote-hint{border-top:1px solid #3a4058;padding-top:.75em;margin:.5em 0 0;color:#c3c8e4;font-size:.85em}
+body:not([data-view="setup"]) .consent{display:none}
+@media(max-width:760px){main{padding:5vw}.stage{display:block}.intro,.desk{width:100%;padding-right:0}.desk{padding:1em}.wave{height:1.5em}h1{font-size:2.1em}}
+#remember-row{display:flex;align-items:center;gap:.5em;font-size:.84em}
+#remember{width:1.25em;min-height:0;height:1.25em;margin:0}
+#storage-note{font-size:.82em;color:#d2d5ef;margin:.4em 0}
+</style></head>
+<body data-view="waiting"><main>
+<div class="stage"><div class="intro">
+<div class="wave" aria-hidden="true"><i style="height:6%"></i><i style="height:12%"></i><i style="height:22%"></i><i style="height:14%"></i><i style="height:30%"></i><i style="height:46%"></i><i style="height:33%"></i><i style="height:17%"></i><i style="height:10%"></i><i style="height:26%"></i><i style="height:58%"></i><i style="height:86%"></i><i style="height:68%"></i><i style="height:42%"></i><i style="height:24%"></i><i style="height:40%"></i><i style="height:79%"></i><i style="height:100%"></i><i style="height:72%"></i><i style="height:37%"></i><i style="height:16%"></i><i style="height:26%"></i><i style="height:52%"></i><i style="height:70%"></i><i style="height:46%"></i><i style="height:21%"></i><i style="height:11%"></i><i style="height:26%"></i><i style="height:39%"></i><i style="height:23%"></i><i style="height:11%"></i><i style="height:5%"></i></div>
+<h1 id="view-title">Озвучка YouTube</h1>
+<p id="session-consent" class="consent">После нажатия «Начать» речь из ролика отправляется в Gemini до остановки или конца просмотра. Действует ваш тариф Google.</p>
+</div><div class="desk">
+<div class="controls" hidden>
+<label for="language">Язык перевода</label>
+<select id="language" disabled><option value="ru">Русский</option><option value="en">Английский</option><option value="uz">Узбекский</option></select>
+<label for="key">Ключ Gemini</label>
+<input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="Введите ключ" disabled>
+<label id="remember-row" hidden><input id="remember" type="checkbox">Запомнить на этом ТВ без пароля</label>
+</div>
+<div class="actions">
+<button id="start" hidden disabled>Начать</button>
+<button id="back" hidden disabled>Вернуться к ролику</button>
+<button id="stop" hidden disabled>Остановить</button>
+</div>
+<button id="forget" hidden>Забыть ключ</button>
+<p id="storage-note" role="status" hidden></p>
+<p id="gemini-status" data-state="disconnected" role="status">Gemini: нет подключения</p>
+<p id="status" role="status">Ожидаем связь с YouTube. Для запуска нажмите зелёную кнопку во время просмотра ролика.</p>
+<noscript><p>Для работы озвучки нужен JavaScript.</p></noscript>
+</div></div>
+<p id="remote-hint">Управление с пульта телевизора</p>
+</main><script src="device-key-embed-v1.js"></script><script src="speech-language-v1.js"></script><script src="embed-v4.js"></script></body></html>
