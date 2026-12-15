@@ -50,6 +50,8 @@
   function finish(text, reason) {
     if (state === 'stopped') return;
     state = 'stopped';
+    document.querySelector('.controls').hidden = true;
+    start.hidden = stop.hidden = true;
     returnRequestedAt = 0; waitingForFocus = false; language.disabled = true;
     clearInterval(tick);
     key.value = ''; key.disabled = true; start.disabled = true; stop.disabled = true;
@@ -67,7 +69,7 @@
   function valid() {
     if (state === 'stopped') return false;
     const now = Date.now();
-    if (peer.closed || (lastBeat && now - lastBeat >= heartbeatLimit)) finish('Связь с YouTube потеряна.', 'background');
+    if (peer.closed || (startedAt && lastBeat && now - lastBeat >= heartbeatLimit)) finish('Связь с YouTube потеряна.', 'background');
     else if (now < registeredAt || now < lastBeat || now < startedAt) finish('Часы телевизора изменились. Перевод остановлен.', 'limit');
     else if ((turnDeadline && now >= turnDeadline) || (!startedAt && now - registeredAt >= 180000)) finish('Время ожидания истекло.', 'timeout');
     return state !== 'stopped';
@@ -86,6 +88,10 @@
   }
   function begin() {
     if (state !== 'armed' || !valid() || !lastBeat) return;
+    if (Date.now() - lastBeat >= heartbeatLimit) {
+      status.textContent = 'Ожидаем связь с YouTube. Когда связь появится, нажмите «Начать».';
+      return;
+    }
     if (!key.value.trim()) { key.focus(); return; }
     startedAt = creditUpdatedAt = Date.now();
     apiKey = key.value.trim(); key.value = '';
@@ -186,7 +192,11 @@
       status.textContent = 'YouTube подтвердил, что окно ролика видно и получило фокус.';
       return;
     }
-    if (m.kind === 'stop') { finish('Озвучка остановлена в YouTube.', 'manual'); return; }
+    if (m.kind === 'stop') {
+      const detail = typeof m.detail === 'string' ? m.detail.slice(0,160) : '';
+      finish(detail || (startedAt ? 'Озвучка остановлена в YouTube.' : 'YouTube закрыл подключение до запуска озвучки.'), 'manual');
+      return;
+    }
     if (m.kind === 'beat') {
       lastBeat = Date.now();
       if (state === 'waiting') {

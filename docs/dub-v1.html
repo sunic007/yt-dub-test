@@ -9,7 +9,7 @@
 html{background:#11231f;color:#f6f7ed;font:clamp(22px,2.7vw,36px)/1.32 system-ui,sans-serif}
 body{max-width:40em;margin:3vh auto;padding:0 4vw}
 h1{font-size:1.65em;margin:.2em 0}p{margin:.35em 0 .55em}
-.controls{display:grid;grid-template-columns:max-content minmax(12em,1fr);gap:.55em .75em;align-items:center}
+[hidden]{display:none!important}.controls{display:grid;grid-template-columns:max-content minmax(12em,1fr);gap:.55em .75em;align-items:center}
 label{font-weight:600}
 select,input,button{box-sizing:border-box;font:inherit;padding:.32em .55em;border-radius:.2em;border:2px solid #849f91}
 input,select{min-width:0;width:100%;color:#193b30;background:#fafaf3}
@@ -37,5 +37,5 @@ button:disabled,select:disabled,input:disabled{opacity:.55}
 <p id="status" role="status">Ожидаем связь с окном YouTube.</p>
 <p>↑ ↓ — перейти, ← → — выбрать язык. На поле ключа нажмите OK. После ввода выберите «Готово». Назад — к ролику. Для нового запуска нажмите зелёную в YouTube. Страница хранит ключ в памяти до остановки озвучки.</p>
 </main>
-<script src="dub-v1.js?v=remote2"></script>
+<script src="dub-v1.js?v=remote3"></script>
 </html>
