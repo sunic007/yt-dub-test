@@ -1,7 +1,7 @@
 {
   "name": "yt-dub-test",
   "appName": "YT Dub Test",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Test module: checks whether a script inside YouTube TV can read the video sound (first step to live Russian dubbing).",
   "packageType": "mods",
   "websiteURL": "https://www.youtube.com/tv",

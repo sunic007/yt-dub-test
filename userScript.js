@@ -1,4 +1,4 @@
-/* YT Dub Test 0.2.1 - TizenBrew site-modification module.
+/* YT Dub Test 0.2.2 - TizenBrew site-modification module.
    Runs inside youtube.com/tv and reports on screen whether the page script
    can get the video sound. Three independent methods are tested:
      A. MSE interception: copy the audio segments the player appends and decode them
@@ -8,9 +8,10 @@
    one empty test connection to Google's Gemini endpoint (no key, no audio). */
 (function () {
   'use strict';
+  if (window !== window.top || location.origin !== 'https://www.youtube.com') { return; }
   if (window.__ytDubTest) { return; }
   window.__ytDubTest = true;
-  var VERSION = '0.2.1';
+  var VERSION = '0.2.2';
 
   /* ================= on-screen panel ================= */
   var rows = {};
@@ -36,7 +37,7 @@
     b.style.display = hidden ? 'none' : 'block';
     var text = 'YT Dub Test ' + VERSION + '\n';
     for (var i = 0; i < order.length; i++) { text += order[i] + ': ' + rows[order[i]] + '\n'; }
-    text += 'Красная: скрыть/показать. Зелёная: писк.';
+    text += 'Красная: скрыть/показать. Удерживать красную 1,2 с: тест Gemini. Возврат: Назад или открыть плитку снова. Зелёная: писк.';
     b.textContent = text;
   }
   function set(name, value) {
@@ -285,8 +286,25 @@
     }
   }
 
+  var redTimer = null;
+  function cancelRed() {
+    clearTimeout(redTimer);
+    redTimer = null;
+  }
+  window.addEventListener('blur', cancelRed);
+  window.addEventListener('pagehide', cancelRed);
+  document.addEventListener('keyup', function (e) {
+    if (e.keyCode === 403 && redTimer !== null) {
+      cancelRed(); hidden = !hidden; render();
+    }
+  }, true);
   document.addEventListener('keydown', function (e) {
-    if (e.keyCode === 403) { hidden = !hidden; render(); }
+    if (e.keyCode === 403 && !e.repeat && redTimer === null) {
+      redTimer = setTimeout(function () {
+        cancelRed();
+        window.location.assign('https://sunic007.github.io/yt-dub-test/');
+      }, 1200);
+    }
     if (e.keyCode === 404) { beep(); }
     getCtx();
   }, true);
