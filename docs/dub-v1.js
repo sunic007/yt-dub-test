@@ -3,7 +3,10 @@
   const youtube = 'https://www.youtube.com';
   const peer = window.opener;
   const id = location.hash.slice(1);
-  if (top !== self || location.origin !== 'https://sunic007.github.io' || !peer || !/^[a-f0-9]{32}$/.test(id)) return;
+  if (top !== self || location.origin !== 'https://sunic007.github.io' || !peer || !/^[a-f0-9]{32}$/.test(id)) {
+    document.getElementById('status').textContent = 'Откройте настройки зелёной кнопкой из ролика в TizenBrew.';
+    return;
+  }
   history.replaceState(null, '', location.pathname);
 
   const byId = name => document.getElementById(name);
@@ -34,7 +37,11 @@
   let state = 'waiting', socket = null, chunks = [], size = 0;
   let returnRequestedAt = 0, waitingForFocus = false;
   const tick = setInterval(heartbeat, 1000);
-  stop.disabled = false;
+  let editingKey = false;
+  key.addEventListener('blur', () => { editingKey = false; });
+  key.addEventListener('click', () => { editingKey = true; });
+  key.addEventListener('input', () => { start.disabled = state !== 'armed' || !key.value.trim(); });
+  stop.disabled = true;
   back.disabled = true;
 
   function post(kind, extra, transfer) {
@@ -43,7 +50,7 @@
   function finish(text, reason) {
     if (state === 'stopped') return;
     state = 'stopped';
-    returnRequestedAt = 0; waitingForFocus = false; back.disabled = peer.closed; language.disabled = true;
+    returnRequestedAt = 0; waitingForFocus = false; language.disabled = true;
     clearInterval(tick);
     key.value = ''; key.disabled = true; start.disabled = true; stop.disabled = true;
     apiKey = ''; resumeHandle = ''; pendingClip = null; rotationPending = false;
@@ -52,7 +59,9 @@
       socket.onmessage = socket.onopen = socket.onerror = socket.onclose = null;
       socket.close(); socket = null;
     }
-    status.textContent = text; if (!back.disabled) back.focus();
+    status.textContent = text + ' Для нового запуска вернитесь к ролику и нажмите зелёную.';
+    back.textContent = 'Закрыть это окно и вернуться к ролику';
+    back.disabled = false; back.focus();
     try { post('stop', {reason:reason}); } catch (e) {}
   }
   function valid() {
@@ -81,7 +90,7 @@
     startedAt = creditUpdatedAt = Date.now();
     apiKey = key.value.trim(); key.value = '';
     start.disabled = true; key.disabled = true; language.disabled = true;
-    stop.focus(); status.textContent = 'Подключение к Google…';
+    stop.disabled = false; back.focus(); status.textContent = 'Подключение к Google…';
     connect('');
   }
   function rotate() {
@@ -181,7 +190,7 @@
     if (m.kind === 'beat') {
       lastBeat = Date.now();
       if (state === 'waiting') {
-        state = 'armed'; language.disabled = false; key.disabled = false; start.disabled = false;
+        state = 'armed'; back.disabled = false; language.disabled = false; key.disabled = false; start.disabled = !key.value.trim();
         status.textContent = 'Связь с YouTube установлена. Введите ключ и нажмите «Начать».';
         language.focus();
       }
@@ -219,11 +228,17 @@
   start.onclick = begin;
   stop.onclick = () => finish('Озвучка завершена.', 'manual');
   function requestReturn() {
+    if (state === 'armed' || state === 'waiting') finish('Настройки закрыты.', 'manual');
     if (state === 'stopped') {
+      try { peer.focus(); } catch (e) {}
+      window.close();
+      return;
+    }
+    if (!valid()) return;
+    if (state === 'setup' || state === 'resuming') {
       try { peer.focus(); } catch (e) {}
       return;
     }
-    if ((state !== 'ready' && state !== 'turn') || !valid()) return;
     returnRequestedAt = Date.now(); waitingForFocus = true;
     status.textContent = 'Ожидаем подтверждения переключения в YouTube…';
     try {
@@ -236,22 +251,52 @@
   }
   back.onclick = requestReturn;
   document.addEventListener('keydown', function (e) {
-    if (e.keyCode === 10009 || e.keyCode === 461 || e.keyCode === 27) {
+    if (e.isComposing || e.keyCode === 229) return;
+    const codes = {13:'Enter', 27:'Back', 37:'Left', 38:'Up', 39:'Right', 40:'Down',
+      461:'Back', 10009:'Back', 65376:'Done', 65385:'Done'};
+    const names = {ArrowUp:'Up', ArrowDown:'Down', ArrowLeft:'Left', ArrowRight:'Right',
+      Escape:'Back', BrowserBack:'Back', Back:'Back', GoBack:'Back', Return:'Back',
+      Enter:'Enter', Select:'Enter', OK:'Enter', Done:'Done'};
+    const action = codes[e.keyCode || e.which] || names[e.key] || names[e.code];
+    if (!action) return;
+    const active = document.activeElement;
+    if (active === key) {
+      if (action === 'Done' || action === 'Back') {
+        e.preventDefault();
+        editingKey = false;
+        (start.disabled ? language : start).focus();
+        return;
+      }
+      if (action === 'Enter') {
+        editingKey = true;
+        return; // Leave OK to the native password field and Samsung keyboard.
+      }
+      if (editingKey || action === 'Left' || action === 'Right') return;
+    }
+    if (action === 'Back') {
       e.preventDefault();
-      if (!e.repeat) { finish('Озвучка остановлена.', 'manual'); requestReturn(); }
+      if (!e.repeat) requestReturn();
       return;
     }
-    if (document.activeElement === language && (e.keyCode === 37 || e.keyCode === 39)) {
+    if (active === language && (action === 'Left' || action === 'Right')) {
       e.preventDefault();
-      const index = Math.min(language.length-1, Math.max(0, language.selectedIndex + (e.keyCode === 39 ? 1 : -1)));
-      language.selectedIndex = index; language.onchange(); return;
+      language.selectedIndex = Math.max(0, Math.min(language.length-1, language.selectedIndex + (action === 'Right' ? 1 : -1)));
+      language.onchange();
+      return;
     }
-    if (e.keyCode !== 38 && e.keyCode !== 40) return;
-    const items = [language,key,start,back,stop].filter(el => !el.disabled);
-    if (!items.length) return;
+    if (action === 'Enter') {
+      e.preventDefault();
+      if (!e.repeat) {
+        if (active === language) key.focus();
+        else if (active && active.tagName === 'BUTTON' && !active.disabled) active.click();
+      }
+      return;
+    }
+    if (!['Up','Down','Left','Right'].includes(action)) return;
     e.preventDefault();
-    const next = items.indexOf(document.activeElement) + (e.keyCode === 40 ? 1 : -1);
-    items[Math.max(0,Math.min(next,items.length-1))].focus();
+    const items = [language,key,start,back,stop].filter(el => !el.disabled && !el.hidden);
+    const i = items.indexOf(active);
+    if (items.length) items[i < 0 ? 0 : (i + (action === 'Up' || action === 'Left' ? -1 : 1) + items.length) % items.length].focus();
   });
   window.addEventListener('pagehide', () => finish('Окно закрыто.', 'manual'));
 })();
