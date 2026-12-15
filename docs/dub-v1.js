@@ -3,8 +3,20 @@
   const youtube = 'https://www.youtube.com';
   const peer = window.opener;
   const id = location.hash.slice(1);
+  const viewTitle = document.getElementById('view-title');
+  const hint = document.getElementById('remote-hint');
+  function view(name, title, instruction) {
+    document.body.setAttribute('data-view', name);
+    document.querySelector('.controls').hidden = name !== 'setup';
+    document.getElementById('start').hidden = name !== 'setup';
+    document.getElementById('back').hidden = name === 'waiting';
+    document.getElementById('stop').hidden = name !== 'connecting' && name !== 'active';
+    if (viewTitle) viewTitle.textContent = title;
+    if (hint) hint.textContent = instruction;
+  }
   if (top !== self || location.origin !== 'https://sunic007.github.io' || !peer || !/^[a-f0-9]{32}$/.test(id)) {
-    document.getElementById('status').textContent = 'Откройте настройки зелёной кнопкой из ролика в TizenBrew.';
+    view('waiting', 'Откройте ролик', 'В TizenBrew нажмите зелёную кнопку во время просмотра.');
+    document.getElementById('status').textContent = 'Этому окну нужен открытый ролик YouTube.';
     return;
   }
   history.replaceState(null, '', location.pathname);
@@ -29,6 +41,16 @@
   language.onchange = function () {
     try { window.localStorage.setItem(preferenceKey, selectedLanguage()); } catch (e) {}
   };
+  function formHint() {
+    const tips = {
+      language:'← → выбрать язык   ·   ↓ перейти к ключу',
+      key:'OK — открыть клавиатуру. После ввода выберите «Готово».',
+      start:'OK начать озвучку   ·   ↑ изменить ключ',
+      back:'OK вернуться к ролику'
+    };
+    if (hint && state === 'armed') hint.textContent = tips[document.activeElement.id] || tips.language;
+  }
+  document.addEventListener('focusin', formHint);
   const heartbeatLimit = 8000;
   const registeredAt = Date.now();
   let lastBeat = 0, turnDeadline = 0, lastSeq = -1, startedAt = 0;
@@ -50,6 +72,7 @@
   function finish(text, reason) {
     if (state === 'stopped') return;
     state = 'stopped';
+    view('ended', reason === 'manual' ? 'Сеанс завершён' : 'Перевод остановлен', 'Новый сеанс — зелёная кнопка в YouTube.');
     document.querySelector('.controls').hidden = true;
     start.hidden = stop.hidden = true;
     returnRequestedAt = 0; waitingForFocus = false; language.disabled = true;
@@ -61,8 +84,8 @@
       socket.onmessage = socket.onopen = socket.onerror = socket.onclose = null;
       socket.close(); socket = null;
     }
-    status.textContent = text + ' Для нового запуска вернитесь к ролику и нажмите зелёную.';
-    back.textContent = 'Закрыть это окно и вернуться к ролику';
+    status.textContent = text;
+    back.textContent = 'Вернуться в YouTube';
     back.disabled = false; back.focus();
     try { post('stop', {reason:reason}); } catch (e) {}
   }
@@ -96,6 +119,7 @@
     startedAt = creditUpdatedAt = Date.now();
     apiKey = key.value.trim(); key.value = '';
     start.disabled = true; key.disabled = true; language.disabled = true;
+    view('connecting', 'Подключаем озвучку', 'Красная кнопка в YouTube останавливает перевод.');
     stop.disabled = false; back.focus(); status.textContent = 'Подключение к Google…';
     connect('');
   }
@@ -115,6 +139,10 @@
   function connect(handle) {
     if (!valid() || !apiKey) return;
     state = handle ? 'resuming' : 'setup';
+    if (handle) {
+      view('connecting', 'Восстанавливаем связь', 'Можно вернуться к просмотру.');
+      status.textContent = 'Gemini продолжает текущий сеанс.';
+    }
     turnDeadline = Date.now() + 15000;
     try {
       socket = new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=' + encodeURIComponent(apiKey));
@@ -146,8 +174,9 @@
         if ((state === 'setup' || state === 'resuming') && m.setupComplete) {
           const resumed = state === 'resuming';
           state = 'ready'; turnDeadline = 0;
+          view('active', {ru:'Озвучка на русском', en:'Озвучка на английском', uz:'Озвучка на узбекском'}[selectedLanguage()], 'Красная кнопка в YouTube останавливает перевод.');
           if (resumed) {
-            post('rotated');
+            status.textContent = 'Связь восстановлена.'; post('rotated');
             const clip = pendingClip; pendingClip = null;
             if (clip) processClip(clip);
           } else {
@@ -189,7 +218,7 @@
     if (event.origin !== youtube || event.source !== peer || !m || m.id !== id || !valid()) return;
     if (m.kind === 'returnedFocus' && waitingForFocus) {
       returnRequestedAt = 0; waitingForFocus = false;
-      status.textContent = 'YouTube подтвердил, что окно ролика видно и получило фокус.';
+      status.textContent = 'Перевод звучит в YouTube, когда в ролике есть речь.';
       return;
     }
     if (m.kind === 'stop') {
@@ -201,7 +230,8 @@
       lastBeat = Date.now();
       if (state === 'waiting') {
         state = 'armed'; back.disabled = false; language.disabled = false; key.disabled = false; start.disabled = !key.value.trim();
-        status.textContent = 'Связь с YouTube установлена. Введите ключ и нажмите «Начать».';
+        view('setup', 'Настройка озвучки', '← → выбрать язык   ·   ↓ перейти к ключу');
+        status.textContent = 'Ролик подключён';
         language.focus();
       }
       return;
@@ -250,7 +280,7 @@
       return;
     }
     returnRequestedAt = Date.now(); waitingForFocus = true;
-    status.textContent = 'Ожидаем подтверждения переключения в YouTube…';
+    status.textContent = 'Возвращаемся к ролику…';
     try {
       post('returnRequested');
       peer.focus();
