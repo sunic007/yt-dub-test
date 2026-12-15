@@ -1,4 +1,4 @@
-/* YT Dub Test 0.2.0 - TizenBrew site-modification module.
+/* YT Dub Test 0.2.1 - TizenBrew site-modification module.
    Runs inside youtube.com/tv and reports on screen whether the page script
    can get the video sound. Three independent methods are tested:
      A. MSE interception: copy the audio segments the player appends and decode them
@@ -10,7 +10,7 @@
   'use strict';
   if (window.__ytDubTest) { return; }
   window.__ytDubTest = true;
-  var VERSION = '0.2.0';
+  var VERSION = '0.2.1';
 
   /* ================= on-screen panel ================= */
   var rows = {};
