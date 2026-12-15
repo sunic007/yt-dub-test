@@ -1,11 +1,11 @@
 {
   "name": "yt-dub-minute",
   "appName": "Перевод YouTube",
-  "version": "1.5.0",
-  "description": "Озвучка открытой AAC-дорожки YouTube через Gemini Live",
+  "version": "1.6.0",
+  "description": "Живой перевод YouTube через Gemini Live Translate (потоковый режим)",
   "packageType": "mods",
   "websiteURL": "https://www.youtube.com/tv",
-  "main": "dub-1.5.js",
+  "main": "dub-1.6.js",
   "keys": [
     "ColorF0Red",
     "ColorF1Green",
