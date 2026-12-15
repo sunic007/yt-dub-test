@@ -126,12 +126,11 @@ var FragmentClock = (function () {
   var active = null, audioContext = null;
   var panel = document.createElement('div');
   panel.id = 'minute-dub-status';
-  panel.style.cssText = 'position:fixed;bottom:4%;left:3%;max-width:88%;z-index:2147483647;background:#16362d;color:white;padding:12px;border-radius:8px;font:24px/1.3 sans-serif;pointer-events:none;white-space:pre-line';
-  var label = 'Включите ролик. Зелёная — открыть настройки перевода.';
-  var lastStats = '';
+  panel.style.cssText = 'position:fixed;bottom:7%;left:5%;max-width:75%;z-index:2147483647;background:#151927;color:#f7f7ff;border-left:5px solid #b4adff;padding:.6em 1em;border-radius:10px;font:500 24px/1.4 system-ui,sans-serif;font-size:clamp(20px,1.7vw,40px);pointer-events:none';
+  var label = 'Зелёная кнопка — настроить озвучку.';
+  var lastStats = '', previousPanelText = '', previousTransient = false, panelTimer;
   function stats(s) {
-    return 'Передано '+s.sentSeconds.toFixed(1)+' с · Фраз '+s.played+' · Без речи '+s.silent+
-      ' · Пропущено '+s.skipped+' · Разрывы AAC '+s.gaps+' · Среднее ожидание '+(s.received?s.totalRtt/s.received:0).toFixed(1)+' с';
+    return s.played ? 'Озвучено фраз: '+s.played : '';
   }
   function draw() {
     if(document.body && !panel.parentNode)document.body.appendChild(panel);
@@ -142,7 +141,17 @@ var FragmentClock = (function () {
       for(var i=0;i<b.length;i++)if(b.start(i)<=active.video.currentTime && b.end(i)>=active.video.currentTime)ahead=b.end(i)-active.video.currentTime;
       text='Ожидаем новые AAC-фрагменты. В буфере ролика '+Math.ceil(ahead)+' с. Красная — стоп.';
     }
-    panel.textContent='1.0.1 · '+text+(!active && lastStats?'\n'+lastStats:'');
+    var message=text+(!active && lastStats?' '+lastStats:'');
+    var transient=!active || Boolean(active.running && active.sent && !active.video.paused && !active.rotatingUntil);
+    if(message===previousPanelText && transient===previousTransient)return;
+    previousTransient=transient;
+    previousPanelText=message;
+    clearTimeout(panelTimer);
+    panel.textContent=message;
+    panel.style.opacity='1';
+    if(transient){
+      panelTimer=setTimeout(function(){panel.style.opacity='0';},7500);
+    }
   }
   draw(); document.addEventListener('DOMContentLoaded', draw);
   function post(s, kind, extra, transfer) {

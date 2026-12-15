@@ -1,7 +1,7 @@
 {
   "name": "yt-dub-minute",
   "appName": "Перевод YouTube",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Озвучка открытой AAC-дорожки YouTube через Gemini Live",
   "packageType": "mods",
   "websiteURL": "https://www.youtube.com/tv",
