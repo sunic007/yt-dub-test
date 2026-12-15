@@ -169,7 +169,7 @@ var FragmentClock = (function () {
       text='Ожидаем новые AAC-фрагменты. В буфере ролика '+Math.ceil(ahead)+' с. Красная — стоп.';
       if(lastAudioType && !/^audio\/mp4/i.test(lastAudioType))text='Звук этого ролика в формате '+lastAudioType+', он пока не поддерживается. Красная — стоп.';
     }
-    if(active && active.canSwitch)text=active.switching?'Меняем язык: '+names[active.target]+'…':text+' Жёлтая — язык: '+names[active.language]+'.';
+    if(active && active.canSwitch)text=active.switching?'Меняем язык: '+names[active.target]+'…':text+' Жёлтая — язык: '+names[active.language]+'. Синяя — оригинал: '+duckModes[duckMode].name+'.';
     var message=text+(!active && lastStats?' '+lastStats:'');
     var transient=!active || Boolean(!active.switching && active.running && active.sent && !active.video.paused && !active.rotatingUntil);
     if(message===previousPanelText && transient===previousTransient)return;
@@ -490,19 +490,47 @@ var FragmentClock = (function () {
       },failed);
     }catch(e){failed();}
   }
+  // How loud the original stays while the translation speaks. Some TVs ignore a volume
+  // level on the player, so one mode switches the original off completely.
+  var duckModes=[{name:'10%',level:0.1},{name:'выключен',mute:true},{name:'30%',level:0.3}], duckMode=0;
+  try{var savedDuck=parseInt(localStorage.getItem('ytDubOriginal'),10);if(savedDuck>=0 && savedDuck<duckModes.length)duckMode=savedDuck;}catch(e){}
   function restoreVolume(s){
     clearTimeout(s.duckTimer);s.duckTimer=0;
     if(!s.duck)return;
     var snapshot=s.duck;s.duck=null;
+    if(!s.video)return;
     // Preserve manual changes made while translated speech was playing.
-    if(Math.abs(s.video.volume-snapshot.applied)<0.0001){
-      try{s.video.volume=snapshot.original;}catch(e){}
-    }
+    try{
+      if(snapshot.muted){if(s.video.muted)s.video.muted=false;}
+      else if(Math.abs(s.video.volume-snapshot.applied)<0.0001)s.video.volume=snapshot.original;
+    }catch(e){}
   }
   function duck(s){
-    if(active!==s || s.duck || s.video.paused || s.video.muted)return;
-    var original=s.video.volume,applied=original*0.25;
-    try{s.video.volume=applied;s.duck={original:original,applied:applied};}catch(e){}
+    if(active!==s || s.duck || !s.video || s.video.paused || s.video.muted)return;
+    var mode=duckModes[duckMode];
+    try{
+      if(mode.mute){s.video.muted=true;s.duck={muted:true};}
+      else{var original=s.video.volume,applied=original*mode.level;s.video.volume=applied;s.duck={original:original,applied:applied};}
+    }catch(e){}
+  }
+  function cycleDuck(s){
+    duckMode=(duckMode+1)%duckModes.length;
+    try{localStorage.setItem('ytDubOriginal',String(duckMode));}catch(e){}
+    var ducked=!!s.duck,timer=s.duckTimer;
+    if(ducked){s.duckTimer=0;restoreVolume(s);duck(s);s.duckTimer=timer;}
+    previousPanelText='';draw();
+  }
+  // Translated speech goes through a gain stage with a limiter so it stays above the original.
+  var voiceBus=null;
+  function voiceOutput(){
+    if(voiceBus)return voiceBus;
+    try{
+      var gain=audioContext.createGain(),limiter=audioContext.createDynamicsCompressor();
+      gain.gain.value=2;
+      limiter.threshold.value=-6;limiter.knee.value=6;limiter.ratio.value=12;limiter.attack.value=0.003;limiter.release.value=0.15;
+      gain.connect(limiter);limiter.connect(audioContext.destination);voiceBus=gain;
+    }catch(e){voiceBus=audioContext.destination;}
+    return voiceBus;
   }
   function releaseAudio(s){
     (s.voices||[]).forEach(function(node){node.onended=null;try{node.stop();}catch(e){}try{node.disconnect();}catch(e){}});
@@ -518,14 +546,14 @@ var FragmentClock = (function () {
     try{
       var ab=audioContext.createBuffer(1,pcm.length,24000),out=ab.getChannelData(0);
       for(var i=0;i<pcm.length;i++)out[i]=pcm[i]/32768;
-      var node=audioContext.createBufferSource();node.buffer=ab;node.connect(audioContext.destination);
+      var node=audioContext.createBufferSource();node.buffer=ab;node.connect(voiceOutput());
       var at=Math.max(nowAudio+0.08,s.voiceEnd||0);
       node.start(at);s.voiceEnd=at+ab.duration;s.voiceSeconds+=ab.duration;
       s.voices.push(node);
       node.onended=function(){var k=s.voices.indexOf(node);if(k>=0)s.voices.splice(k,1);try{node.disconnect();}catch(e){}};
       duck(s);
       clearTimeout(s.duckTimer);
-      s.duckTimer=setTimeout(function(){if(active===s)restoreVolume(s);},(s.voiceEnd-nowAudio)*1000+700);
+      s.duckTimer=setTimeout(function(){if(active===s)restoreVolume(s);},(s.voiceEnd-nowAudio)*1000+6000);
       if(!s.played){s.played=1;draw();}
     }catch(e){end('Не удалось воспроизвести перевод.');}
   }
@@ -644,11 +672,13 @@ var FragmentClock = (function () {
       else{try{active.frame.focus();}catch(err){}}
       return;
     }
-    if(e.repeat || (e.keyCode!==403 && e.keyCode!==404 && e.keyCode!==405))return;
+    if(e.repeat || (e.keyCode!==403 && e.keyCode!==404 && e.keyCode!==405 && e.keyCode!==406))return;
+    if(e.keyCode===406 && (!e.isTrusted || !active))return;
     if(e.keyCode===405 && (!e.isTrusted || !active || !active.canSwitch))return;
     e.preventDefault();e.stopImmediatePropagation();
     if(active){
-      if(e.keyCode===405)cycleLanguage(active);
+      if(e.keyCode===406)cycleDuck(active);
+      else if(e.keyCode===405)cycleLanguage(active);
       else if(e.keyCode===403)end('Остановлено с пульта.');
       else if(e.isTrusted && (active.geminiReady || active.returnRequested)){
         active.manualReturn=true;active.returnRequested=true;active.returnAck=false;
