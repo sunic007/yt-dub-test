@@ -7,7 +7,7 @@
   var notice = 'Включите свой ролик с речью. Зелёная: взять до 2 с для проверки двух окон.';
   var panel = document.createElement('div');
   panel.style.cssText = 'position:fixed;top:1em;left:1em;max-width:75%;background:#172923;color:white;padding:.7em;font:30px sans-serif;z-index:2147483647;pointer-events:none';
-  function show(s) { panel.textContent = s; if(document.body && !panel.parentNode) document.body.appendChild(panel); }
+  function show(s) { panel.textContent = 'Gemini 0.2.0 · ' + s; if(document.body && !panel.parentNode) document.body.appendChild(panel); }
   show(notice); document.addEventListener('DOMContentLoaded',function(){if(!panel.parentNode)show(notice);});
   function reset(s) {
     clearTimeout(timer); state='idle'; sample=reply=chosen=peer=id=null; show(s);
@@ -45,7 +45,7 @@
             if(!count){reset('Пустой фрагмент.');return;}
             var pcm=new Int16Array(count),channel=ab.getChannelData(0);
             for(var i=0;i<count;i++)pcm[i]=Math.round(Math.max(-1,Math.min(1,channel[Math.floor(i*ab.sampleRate/16000)]))*32767);
-            sample=pcm.buffer;state='ready';show('Фрагмент готов. Зелёная: открыть окно проверки. Ключ не нужен.');
+            sample=pcm.buffer;state='ready';show('Фрагмент готов. Зелёная: открыть окно проверки. Ключ вводится только на странице перевода.');
           },function(){if(id===session)reset('Этот AAC-фрагмент не декодирован. Зелёная: повторить.');});
         }
       } catch(e){if(state==='decoding')reset('Не удалось подготовить фрагмент.');}
@@ -56,11 +56,12 @@
     var m=e.data;
     if(!peer||e.source!==peer||e.origin!==peerOrigin||!m||m.id!==id)return;
     if(!fresh()){reset('Источник изменился или время истекло.');return;}
+    if(m.kind==='failed'){reset('Перевод не получен. Зелёная: новый фрагмент.');return;}
     if(state==='waiting' && m.kind==='accept'){
       state='sent';var bytes=sample;sample=null;
       peer.postMessage({id:id,kind:'pcm',bytes:bytes},peerOrigin,[bytes]);
-    }else if(state==='sent' && m.kind==='echo' && m.bytes instanceof ArrayBuffer && m.bytes.byteLength>0 && m.bytes.byteLength<=64000 && !(m.bytes.byteLength%2)){
-      reply=m.bytes;state='returned';show('Звук вернулся. Зелёная: прослушать его в YouTube.');
+    }else if(state==='sent' && m.kind==='translation' && m.bytes instanceof ArrayBuffer && m.bytes.byteLength>0 && m.bytes.byteLength<=960000 && !(m.bytes.byteLength%2)){
+      reply=m.bytes;state='returned';show('Русская озвучка получена. Зелёная: прослушать его в YouTube.');
       peer.postMessage({id:id,kind:'ack'},peerOrigin);
     }
   });
@@ -73,17 +74,17 @@
       if(!chosen||chosen.paused||chosen.mediaKeys||!chosen.currentSrc){reset('Сначала включите свой открытый ролик с речью.');return;}
       sourceURL=chosen.currentSrc;ctx=ctx||new (window.AudioContext||window.webkitAudioContext)();ctx.resume();
       id=Array.from(crypto.getRandomValues(new Uint8Array(16)),function(x){return ('0'+x.toString(16)).slice(-2);}).join('');
-      expires=Date.now()+90000;timer=setTimeout(function(){reset('Время истекло. Зелёная: начать заново.');},90000);
+      expires=Date.now()+240000;timer=setTimeout(function(){reset('Время истекло. Зелёная: начать заново.');},240000);
       state='armed';show('Жду следующий AAC-фрагмент текущего ролика…');
     }else if(state==='ready'){
-      state='waiting';peer=window.open(peerOrigin+'/yt-dub-test/pcm-channel.html#'+id,'_blank');
+      state='waiting';peer=window.open(peerOrigin+'/yt-dub-test/translated-clip-v020.html#'+id,'_blank');
       if(!peer||peer.closed){reset('Второе окно недоступно или связь с ним разорвана.');return;}
       show('Окно запрошено. Подтвердите передачу в окне проверки.');
     }else if(state==='returned'){
-      var pcm=new Int16Array(reply),ab=ctx.createBuffer(1,pcm.length,16000),out=ab.getChannelData(0);
+      var pcm=new Int16Array(reply),ab=ctx.createBuffer(1,pcm.length,24000),out=ab.getChannelData(0);
       for(var j=0;j<pcm.length;j++)out[j]=pcm[j]/32768;
       ctx.resume();var node=ctx.createBufferSource();node.buffer=ab;node.connect(ctx.destination);node.start();
-      reset('Возвращённый фрагмент запущен. Проверка завершена.');
+      reset('Русская озвучка запущена. Проверка завершена.');
     }
   },true);
   window.addEventListener('pagehide',function(){reset('Проверка остановлена.');});

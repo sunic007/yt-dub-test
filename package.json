@@ -1,8 +1,8 @@
 {
   "name": "yt-dub-pcm-channel-test",
   "appName": "YT Dub · Проверка двух окон",
-  "version": "0.1.0",
-  "description": "Однократная локальная проверка звука между окнами",
+  "version": "0.2.0",
+  "description": "Перевод одного фрагмента до двух секунд через Gemini",
   "packageType": "mods",
   "websiteURL": "https://www.youtube.com/tv",
   "main": "userScript.js",
