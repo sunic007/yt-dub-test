@@ -122,7 +122,8 @@ var FragmentClock = (function () {
   return AacFragmentClock;
 })();
   var pages = 'https://sunic007.github.io', channel = pages + '/yt-dub-test/dub-v1.html';
-  var mediaURLs = new WeakMap(), tracks = new WeakMap();
+  var mediaURLs = new WeakMap(), tracks = new WeakMap(), protectedSources=new WeakMap();
+  document.addEventListener('encrypted',function(e){protectedSources.set(e.target,e.target.currentSrc);},true);
   var active = null, audioContext = null;
   var panel = document.createElement('div');
   panel.id = 'minute-dub-status';
@@ -139,7 +140,7 @@ var FragmentClock = (function () {
     }
     clearTimeout(s.languageTimer);
     s.languageTimer=setTimeout(function(){
-      if(active!==s || !valid(s))return;
+      if(active!==s || !valid(s) || !s.geminiReady)return;
       if(!s.outstanding && s.target===s.language){
         s.switching=false;draw();pump(s);return;
       }
@@ -184,14 +185,7 @@ var FragmentClock = (function () {
     var s=active;if(!s)return;
     active=null;
     clearInterval(s.timer);clearTimeout(s.languageTimer);
-    s.video.removeEventListener('seeking', s.interrupt);
-    s.video.removeEventListener('emptied', s.interrupt);
-    s.video.removeEventListener('encrypted', s.interrupt);
-    s.video.removeEventListener('ended', s.interrupt);
-    s.video.removeEventListener('ratechange', s.interrupt);
-    s.video.removeEventListener('pause', s.onPause);
-    s.video.removeEventListener('playing', s.onPlay);
-    s.video.removeEventListener('waiting', s.onPause);
+    unlisten(s);
     releaseAudio(s,false);
     s.decoded=s.voice=null;
     s.replies=[];
@@ -200,19 +194,69 @@ var FragmentClock = (function () {
     s.pending=[]; s.busy=0; s.decoding=false;
     lastStats=stats(s);label='Перевод завершён. '+reason+' Зелёная — настройки.';draw();
   }
+  function unlisten(s){
+    if(!s.video)return;
+    s.video.removeEventListener('seeking', s.interrupt);
+    s.video.removeEventListener('emptied', s.interrupt);
+    s.video.removeEventListener('encrypted', s.interrupt);
+    s.video.removeEventListener('ended', s.interrupt);
+    s.video.removeEventListener('ratechange', s.interrupt);
+    s.video.removeEventListener('pause', s.onPause);
+    s.video.removeEventListener('playing', s.onPlay);
+    s.video.removeEventListener('waiting', s.onPause);
+  }
   function watchId(video) {
     var url = location.hash.indexOf('#/')===0 ? new URL(location.hash.slice(1),location.origin) : new URL(location.href);
-    var id=url.searchParams.get('v');
-    if(!id){var m=/\/(?:shorts|live|watch)\/([A-Za-z0-9_-]{11})(?:\/|$)/.exec(url.pathname);id=m&&m[1];}
-    if(!id){var player=video.closest('#movie_player, .html5-video-player');try{id=player&&player.getVideoData().video_id;}catch(e){}}
+    var route=url.searchParams.get('v');
+    if(!route){var match=/\/(?:shorts|live|watch)\/([A-Za-z0-9_-]{11})(?:\/|$)/.exec(url.pathname);route=match&&match[1];}
+    var player=video.closest('#movie_player, .html5-video-player'), current='';
+    try{current=player && player.getVideoData().video_id;}catch(e){}
+    if(route && current && route!==current)return '';
+    if(location.hash && !route && !/watch|live|shorts/i.test(url.pathname))return '';
+    var id=route||current;
     return typeof id==='string'&&/^[A-Za-z0-9_-]{11}$/.test(id)?id:'';
+  }
+  function selectedLanguage(video){
+    var tracks=video.audioTracks, enabled=null;
+    if(tracks)for(var i=0;i<tracks.length;i++){
+      if(!tracks[i].enabled)continue;
+      if(enabled)return '';
+      enabled=tracks[i];
+    }
+    var tag=enabled && enabled.language;
+    if(typeof tag!=='string' || /^(und|mis|mul|zxx)(-|$)/i.test(tag) || !/^[a-z]{2,3}(?:-[a-z0-9]+)*$/i.test(tag))return '';
+    var base=tag.split('-')[0].toLowerCase();
+    return ({rus:'ru',eng:'en',uzb:'uz'})[base] || base;
+  }
+  function identify(s) {
+    var videos=document.querySelectorAll('video'), current=null;
+    for(var i=0;i<videos.length;i++){
+      var v=videos[i];
+      if(!v.isConnected || !v.currentSrc || v.ended || v.paused && v!==s.video)continue;
+      if(current)return null;
+      current=v;
+    }
+    if(!current || current.mediaKeys || protectedSources.get(current)===current.currentSrc || current.seeking || current.playbackRate!==1 || !Number.isFinite(current.currentTime))return null;
+    var id=watchId(current);
+    if(!id || s.previousSource===current.currentSrc && s.previousId!==id)return null;
+    return {video:current,id:id,src:current.currentSrc,lang:selectedLanguage(current)};
+  }
+  function sameTrack(s,t){return t && t.video===s.video && t.id===s.watchId && t.src===s.source && t.lang===s.sourceLanguage;}
+  function resetTrack(s,t){
+    unlisten(s);releaseAudio(s,false);
+    if(s.source){s.previousSource=s.source;s.previousId=s.watchId;}
+    s.pending=[];s.bytes=0;s.busy=0;s.decoding=false;s.decoded=null;s.replies=[];s.track=null;s.waitingMedia=false;
+    s.running=false;s.trackAck=false;s.video=t?t.video:null;s.watchId=t?t.id:'';s.source=t?t.src:'';
+    s.sourceLanguage=t?t.lang:'';s.epoch++;s.trackDeadline=Date.now()+20000;
+    post(s,'trackChanged',{epoch:s.epoch,active:!!t,sourceLanguage:s.sourceLanguage||null});
+    label=t?'Подготавливаем дорожку нового ролика.':'Озвучка готова. Откройте ролик.';draw();
   }
   function valid(s) {
     if(active!==s)return false;
     var now=Date.now();
-    var currentId=s.running && watchId(s.video);
-    if(s.running && ((s.watchId && currentId && currentId!==s.watchId) || !s.video.isConnected || s.source!==s.video.currentSrc || s.video.mediaKeys))end('Источник изменился.');
-    else if(!s.peer || s.peer.closed)end('Окно Pages закрыто.');
+    if(s.video && !sameTrack(s,identify(s))){resetTrack(s,null);return false;}
+    if(!s.peer || s.peer.closed)end('Окно Pages закрыто.');
+    else if(s.trackDeadline && now>=s.trackDeadline)end('Смена ролика не подтверждена.');
     else if(now>=s.deadline)end('Время ввода ключа истекло.');
     else if(s.geminiReady && now-s.lastBeat>6500)end('Окно перевода приостановлено или потеряло связь.');
     else if(s.running && (s.video.playbackRate!==1 || s.video.seeking))end('Перемотка или изменение скорости.');
@@ -236,7 +280,7 @@ var FragmentClock = (function () {
           record.init=item.bytes;record.clock=clock;return;
         }
         var s=item.session;
-        if(active!==s || !valid(s))return;
+        if(active!==s || !valid(s) || !s.running || item.epoch!==s.epoch)return;
         if(!record.clock || !record.init || s.track && s.track!==record){if(active.running)end('Смена AAC-дорожки.');return;}
         s.track=record;
         var t=record.clock.inspect(item.bytes);
@@ -278,11 +322,11 @@ var FragmentClock = (function () {
         var view=ArrayBuffer.isView(input)?new Uint8Array(input.buffer,input.byteOffset,input.byteLength):new Uint8Array(input);
         var type=classify(view);
         if(type==='moov' && view.length<=262144)rec.pending={type:type,bytes:view.slice()};
-        else if(type==='moof' && active && mediaURLs.get(rec.media)===active.source){
+        else if(type==='moof' && active && active.running && mediaURLs.get(rec.media)===active.source){
           if(view.length>2097152 || this.mode!=='segments' || this.timestampOffset!==0 ||
               this.appendWindowStart!==0 || this.appendWindowEnd!==Infinity){if(active.running)end('Неподдерживаемая шкала MSE.');return result;}
           if(!rec.init){if(active.running)end('Пропущена инициализация AAC. Перезапустите ролик.');return result;}
-          rec.pending={type:type,bytes:view.slice(),session:active};
+          rec.pending={type:type,bytes:view.slice(),session:active,epoch:active.epoch};
         }
       }catch(e){if(active && active.running)end('Ошибка чтения MSE.');}
       return result;
@@ -317,18 +361,18 @@ var FragmentClock = (function () {
       d.next=from+count/16000;if(d.end-d.next<=1/16000)s.decoded=null;
       s.busy=++s.sent;s.sentSeconds+=count/16000;s.requestAt=Date.now();s.turnDeadline=s.requestAt+14000;
       s.clipEnd=from+count/16000;s.clipStart=from;
-      try{post(s,'clip',{seq:s.busy,pcm:pcm.buffer},[pcm.buffer]);}catch(e){end('Передача прервана.');}
+      try{post(s,'clip',{epoch:s.epoch,sourceLanguage:s.sourceLanguage||null,seq:s.busy,pcm:pcm.buffer},[pcm.buffer]);}catch(e){end('Передача прервана.');}
       draw();return;
     }
     while(s.pending.length && s.pending[0].end<=now-0.75)discardHead(s);
     if(!s.pending.length || s.pending[0].start>now+3)return;
-    var item=s.pending.shift();s.bytes-=item.bytes.length;
+    var epoch=s.epoch,item=s.pending.shift();s.bytes-=item.bytes.length;
     var encoded=new Uint8Array(item.record.init.length+item.bytes.length);
     encoded.set(item.record.init);encoded.set(item.bytes,item.record.init.length);s.decoding=true;
-    function failed(){if(active===s){s.decoding=false;s.skipped++;s.droppedSeconds+=item.end-item.start;draw();}}
+    function failed(){if(active===s && epoch===s.epoch){s.decoding=false;s.skipped++;s.droppedSeconds+=item.end-item.start;draw();}}
     try{
       audioContext.decodeAudioData(encoded.buffer,function(ab){
-        if(!valid(s))return;
+        if(!valid(s) || epoch!==s.epoch)return;
         s.decoding=false;
         if(ab.length*ab.numberOfChannels*4>32*1024*1024){failed();return;}
         s.decoded={audio:ab,start:item.start,next:item.start,end:Math.min(item.end,item.start+ab.duration)};
@@ -395,26 +439,26 @@ var FragmentClock = (function () {
     if(!valid(s))return;
     s.lastTick=Date.now();
     if(Date.now()-s.beatAt>=950){
-      try{post(s,'beat',{yellow:true});}catch(e){end('Окно недоступно.');return;}
+      try{post(s,'beat',{yellow:true,multiVideo:true});}catch(e){end('Окно недоступно.');return;}
       s.beatAt=Date.now();draw();
     }
     var foreground=document.visibilityState==='visible' && document.hasFocus();
     if(!foreground)s.sawDeparture=true;
     var returned=s.manualReturn || (s.sawDeparture && foreground);
     if(s.returnRequested && returned && !s.returnAck){
-      s.returnAck=true;post(s,'returnedFocus',{paused:!!s.video.paused});
+      s.returnAck=true;post(s,'returnedFocus',{home:!s.video,paused:!s.video || s.video.paused});
       if(s.running)post(s,'playbackStarted');
     }
-    if(!s.running && s.geminiReady && s.returnRequested && returned){
-      var video=s.video.isConnected && s.video.currentSrc===s.source ? s.video : document.querySelector('video');
-      if(!video || !video.currentSrc){label='Ожидаем воспроизведение исходного ролика.';draw();return;}
-      var currentId=watchId(video);
-      var sameSource=video===s.video && video.currentSrc===s.source;
-      if(video.mediaKeys || (currentId && s.watchId && currentId!==s.watchId) ||
-          (!sameSource && !(currentId && currentId===s.watchId))){end('Исходный ролик не подтверждён.');return;}
-      if(video.seeking || video.paused || video.playbackRate!==1 || !Number.isFinite(video.currentTime)){label='Включите воспроизведение ролика для перевода.';draw();return;}
-      if(!sameSource){s.pending=[];s.bytes=0;s.track=null;}
-      s.video=video;s.source=video.currentSrc;s.watchId=s.watchId||currentId;
+    if(s.geminiReady && s.returnRequested && returned)s.authorized=true;
+    if(!s.running && s.authorized){
+      s.deadline=Infinity;
+      var candidate=identify(s);
+      if(!candidate){label='Озвучка готова. Откройте ролик с подтверждённой открытой дорожкой.';draw();return;}
+      if(!sameTrack(s,candidate)){resetTrack(s,candidate);return;}
+      if(!s.trackAck)return;
+      if(s.sourceLanguage && s.sourceLanguage===s.language){label='Ролик уже звучит на выбранном языке.';draw();return;}
+      var video=s.video;
+      if(video.paused)return;
       ['seeking','emptied','encrypted','ended','ratechange'].forEach(function(ev){video.addEventListener(ev,s.interrupt);});
       video.addEventListener('pause',s.onPause);video.addEventListener('waiting',s.onPause);video.addEventListener('playing',s.onPlay);
       s.deadline=Infinity;s.running=true;s.started=s.lastTick=Date.now();s.mediaStart=s.video.currentTime;
@@ -423,10 +467,6 @@ var FragmentClock = (function () {
     if(s.running){playNext(s);pump(s);}
   }
   function start(){
-    var video=document.querySelector('video');
-    if(!video || !video.isConnected || video.paused || video.seeking || video.playbackRate!==1 || !Number.isFinite(video.currentTime) || !video.currentSrc || video.mediaKeys){
-      label='Включите свой открытый ролик с AAC на скорости 1×. Зелёная: начать.';draw();return;
-    }
     var id=Array.from(crypto.getRandomValues(new Uint8Array(16)),function(x){return ('0'+x.toString(16)).slice(-2);}).join('');
     var peer;
     try{
@@ -435,12 +475,12 @@ var FragmentClock = (function () {
       peer=window.open(channel+'#'+id,'_blank');
     }catch(e){}
     if(!peer || peer.closed){label='Второе окно недоступно.';draw();return;}
-    var s={id:id,peer:peer,watchId:watchId(video),source:video.currentSrc,video:video,running:false,deadline:Date.now()+180000,
+    var s={id:id,peer:peer,epoch:0,watchId:'',source:'',video:null,running:false,deadline:Date.now()+180000,
       lastBeat:0,beatAt:0,pending:[],bytes:0,sent:0,sentSeconds:0,played:0,skipped:0,gaps:0,duplicates:0,latency:0,lag:0,maxLag:0,droppedSeconds:0,
-      busy:0,decoding:false,node:null,track:null,mediaStart:video.currentTime,decoded:null,replies:[],
+      busy:0,decoding:false,node:null,track:null,mediaStart:0,decoded:null,replies:[],
       voice:null,duck:null,duckTimer:0,rotatingUntil:0,totalRtt:0,received:0,silent:0,waitingMedia:false};
     active=s;
-    s.interrupt=function(){if(active===s)end('Перемотка, конец или смена источника.');};
+    s.interrupt=function(){if(active===s && s.video)resetTrack(s,null);};
     s.onPause=function(){
       if(active!==s || !s.running)return;
       s.waitingMedia=true;releaseAudio(s,true);
@@ -456,23 +496,27 @@ var FragmentClock = (function () {
   }
   window.addEventListener('message',function(e){
     var s=active,m=e.data;
-    if(!s || !m || e.source!==s.peer || e.origin!==pages || m.id!==s.id || !valid(s))return;
+    if(!s || !m || e.source!==s.peer || e.origin!==pages || m.id!==s.id)return;
     if(m.kind==='stop'){
       var reasons={quota:'Google ограничил квоту или частоту запросов.',rate_limit:'Google временно ограничил частоту запросов.',expired:'Google сообщил, что срок действия ключа истёк.',access:'Google не разрешил доступ к Gemini.',return_failed:'Телевизор не подтвердил возврат к ролику. Озвучка остановлена.',manual:'Остановлено пользователем.',network:'Связь с Gemini прервана.',timeout:'Истекло время ожидания.',background:'Окно перевода приостановлено или потеряло связь.',auth:'Google отклонил подключение.'};
       end(reasons[m.reason] || 'Сеанс завершён в окне перевода.',false);return;
     }
+    if(!valid(s))return;
     if(m.kind==='beat'){s.lastBeat=Date.now();return;}
     if(m.kind==='returnRequested'){s.returnRequested=true;s.returnAck=false;return;}
     if(m.kind==='ready' && !s.geminiReady){
+      if(m.multiVideo!==true){end('Обновите страницу озвучки для режима просмотра.');return;}
       s.canSwitch=m.canSwitch===true && languages.indexOf(m.language)>=0;
       s.language=s.target=s.canSwitch?m.language:null;s.revision=0;
       s.lastBeat=Date.now();s.geminiReady=true;s.deadline=Date.now()+60000;
       label='Gemini подключён. Зелёная — продолжить просмотр.';draw();return;
     }
+    if(m.kind==='trackReady' && s.trackDeadline && m.epoch===s.epoch){s.trackAck=true;s.trackDeadline=0;s.rotatingUntil=0;return;}
     if(m.kind==='languageReady'){
       var change=s.outstanding;
       if(!change || m.language!==change.target || m.revision!==change.revision)return;
       s.outstanding=null;s.switchDeadline=0;s.rotatingUntil=0;s.language=m.language;
+      if(s.running && s.sourceLanguage===s.language)resetTrack(s,null);
       s.switching=s.target!==s.language;draw();pump(s);return;
     }
     if(m.kind==='rotating' && s.geminiReady){
@@ -483,7 +527,7 @@ var FragmentClock = (function () {
       s.rotatingUntil=0;if(s.busy)s.turnDeadline=Date.now()+14000;
       label='Gemini подключён. Перевод включён. Красная — остановить.';draw();return;
     }
-    if(m.kind!=='reply' || !s.running || !s.busy || m.seq!==s.busy)return;
+    if(m.kind!=='reply' || m.epoch!==s.epoch || !s.running || !s.busy || m.seq!==s.busy)return;
     s.busy=0;s.latency=(Date.now()-s.requestAt)/1000;s.totalRtt+=s.latency;s.received++;
     if(s.switching){s.skipped++;return;}
     if(m.silent===true){s.silent++;pump(s);draw();return;}
@@ -507,7 +551,7 @@ var FragmentClock = (function () {
         tick(active);draw();
       }
     }
-    else if(e.keyCode===404)start();
+    else if(e.keyCode===404 && e.isTrusted)start();
   },true);
   window.addEventListener('pagehide',function(){end('Выход из YouTube.');});
 })();
