@@ -1,11 +1,11 @@
 {
   "name": "yt-dub-minute",
   "appName": "Перевод YouTube",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "Живой перевод YouTube через Gemini Live Translate (потоковый режим)",
   "packageType": "mods",
   "websiteURL": "https://www.youtube.com/tv",
-  "main": "dub-1.8.js",
+  "main": "dub-1.9.js",
   "keys": [
     "ColorF0Red",
     "ColorF1Green",
