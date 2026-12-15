@@ -362,6 +362,11 @@ var FragmentClock = (function () {
       if(!v.offset){s.played++;s.lag=mediaNow+wait-v.start;s.maxLag=Math.max(s.maxLag,s.lag);}
     }catch(e){end('Не удалось воспроизвести перевод.');}
   }
+  function recordDeparture(){
+    if(active){active.sawDeparture=true;active.manualReturn=false;}
+  }
+  window.addEventListener('blur',recordDeparture);
+  document.addEventListener('visibilitychange',function(){if(document.hidden)recordDeparture();});
   function tick(s){
     if(!valid(s))return;
     s.lastTick=Date.now();
@@ -369,7 +374,14 @@ var FragmentClock = (function () {
       try{post(s,'beat');}catch(e){end('Окно недоступно.');return;}
       s.beatAt=Date.now();draw();
     }
-    if(!s.running && s.geminiReady && s.returnRequested && document.visibilityState==='visible' && document.hasFocus()){
+    var foreground=document.visibilityState==='visible' && document.hasFocus();
+    if(!foreground)s.sawDeparture=true;
+    var returned=s.manualReturn || (s.sawDeparture && foreground);
+    if(s.returnRequested && returned && !s.returnAck){
+      s.returnAck=true;post(s,'returnedFocus',{paused:!!s.video.paused});
+      if(s.running)post(s,'playbackStarted');
+    }
+    if(!s.running && s.geminiReady && s.returnRequested && returned){
       var video=s.video.isConnected && s.video.currentSrc===s.source ? s.video : document.querySelector('video');
       if(!video || !video.currentSrc){label='Ожидаем воспроизведение исходного ролика.';draw();return;}
       var currentId=watchId(video);
@@ -382,7 +394,7 @@ var FragmentClock = (function () {
       ['seeking','emptied','encrypted','ended','ratechange'].forEach(function(ev){video.addEventListener(ev,s.interrupt);});
       video.addEventListener('pause',s.onPause);video.addEventListener('waiting',s.onPause);video.addEventListener('playing',s.onPlay);
       s.deadline=Infinity;s.running=true;s.started=s.lastTick=Date.now();s.mediaStart=s.video.currentTime;
-      label='Перевод включён. Красная — остановить.';post(s,'returnedFocus');draw();
+      label='Перевод включён. Красная — остановить.';post(s,'playbackStarted');draw();
     }
     if(s.running){playNext(s);pump(s);}
   }
@@ -426,10 +438,10 @@ var FragmentClock = (function () {
       end(reasons[m.reason] || 'Сеанс завершён в окне перевода.',false);return;
     }
     if(m.kind==='beat'){s.lastBeat=Date.now();return;}
-    if(m.kind==='returnRequested'){s.returnRequested=true;return;}
+    if(m.kind==='returnRequested'){s.returnRequested=true;s.returnAck=false;return;}
     if(m.kind==='ready' && !s.geminiReady){
       s.lastBeat=Date.now();s.geminiReady=true;s.deadline=Date.now()+60000;
-      label='Gemini готов. Вернитесь к ролику.';draw();return;
+      label='Gemini готов. Вернитесь в YouTube. Если перевод не начался, нажмите зелёную.';draw();return;
     }
     if(m.kind==='rotating' && s.geminiReady){
       if(!s.rotatingUntil)s.rotatingUntil=Date.now()+25000;
@@ -452,7 +464,13 @@ var FragmentClock = (function () {
   document.addEventListener('keydown',function(e){
     if(e.repeat || (e.keyCode!==403 && e.keyCode!==404))return;
     e.preventDefault();e.stopImmediatePropagation();
-    if(active){if(e.keyCode===403)end('Остановлено с пульта.');}
+    if(active){
+      if(e.keyCode===403)end('Остановлено с пульта.');
+      else if(e.isTrusted && (active.geminiReady || active.returnRequested)){
+        active.manualReturn=true;active.returnRequested=true;active.returnAck=false;
+        tick(active);
+      }
+    }
     else if(e.keyCode===404)start();
   },true);
   window.addEventListener('pagehide',function(){end('Выход из YouTube.');});
