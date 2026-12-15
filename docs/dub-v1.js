@@ -57,6 +57,7 @@
   let apiKey = '', resumeHandle = '', rotationPending = false, pendingClip = null;
   let lastRotation = 0, inputCredit = 256000, creditUpdatedAt = 0;
   let state = 'waiting', socket = null, chunks = [], size = 0;
+  let languageRevision = 0, yellowAvailable = false;
   let returnRequestedAt = 0, waitingForFocus = false;
   const tick = setInterval(heartbeat, 1000);
   let editingKey = false;
@@ -80,10 +81,7 @@
     key.value = ''; key.disabled = true; start.disabled = true; stop.disabled = true;
     apiKey = ''; resumeHandle = ''; pendingClip = null; rotationPending = false;
     chunks = []; size = 0;
-    if (socket) {
-      socket.onmessage = socket.onopen = socket.onerror = socket.onclose = null;
-      socket.close(); socket = null;
-    }
+    closeSocket();
     status.textContent = text;
     back.textContent = 'Вернуться в YouTube';
     back.disabled = false; back.focus();
@@ -125,6 +123,21 @@
     // Opening the player must be requested in the OK/click handler, while it still has user activation.
     if (state === 'setup') requestReturn();
   }
+  function closeSocket() {
+    if (!socket) return;
+    socket.onmessage = socket.onopen = socket.onerror = socket.onclose = null;
+    socket.close(); socket = null;
+  }
+  function changeLanguage(m) {
+    if (!yellowAvailable || !apiKey || !Number.isSafeInteger(m.revision) || m.revision <= languageRevision ||
+        !Object.prototype.hasOwnProperty.call(instructions, m.language)) return;
+    languageRevision = m.revision;
+    closeSocket();
+    resumeHandle = ''; pendingClip = null; rotationPending = false;
+    chunks = []; size = 0; lastRotation = 0;
+    language.value = m.language;
+    connect('', true);
+  }
   function rotate() {
     if (!valid()) return;
     const now = Date.now();
@@ -134,11 +147,10 @@
     const handle = resumeHandle;
     resumeHandle = ''; rotationPending = false; lastRotation = now;
     post('rotating');
-    socket.onmessage = socket.onopen = socket.onerror = socket.onclose = null;
-    socket.close(); socket = null;
+    closeSocket();
     connect(handle);
   }
-  function connect(handle) {
+  function connect(handle, changingLanguage) {
     if (!valid() || !apiKey) return;
     state = handle ? 'resuming' : 'setup';
     if (handle) {
@@ -177,13 +189,17 @@
           const resumed = state === 'resuming';
           state = 'ready'; turnDeadline = 0;
           view('active', {ru:'Озвучка на русском', en:'Озвучка на английском', uz:'Озвучка на узбекском'}[selectedLanguage()], 'Красная кнопка в YouTube останавливает перевод.');
-          if (resumed) {
+          if (changingLanguage) {
+            language.onchange();
+            status.textContent = 'Язык перевода изменён.';
+            post('languageReady', {language:selectedLanguage(), revision:languageRevision});
+          } else if (resumed) {
             status.textContent = 'Связь восстановлена.'; post('rotated');
             const clip = pendingClip; pendingClip = null;
             if (clip) processClip(clip);
           } else {
             status.textContent = 'Gemini подключён. Если вы видите этот экран, выберите «Вернуться к ролику».';
-            back.disabled = false; post('ready'); post('returnRequested');
+            back.disabled = false; post('ready', {language:selectedLanguage(),canSwitch:true}); post('returnRequested');
           }
         }
         const sc = m.serverContent;
@@ -218,6 +234,7 @@
   window.addEventListener('message', function (event) {
     const m = event.data;
     if (event.origin !== youtube || event.source !== peer || !m || m.id !== id || !valid()) return;
+    if (m.kind === 'setLanguage') { changeLanguage(m); return; }
     if (m.kind === 'returnedFocus' && waitingForFocus) {
       returnRequestedAt = 0; waitingForFocus = false;
       status.textContent = m.paused ? 'Ролик на паузе. Нажмите воспроизведение в YouTube.' : 'Ролик открыт в YouTube.';
@@ -239,7 +256,15 @@
         state = 'armed'; back.disabled = false; language.disabled = false; key.disabled = false; start.disabled = !key.value.trim();
         view('setup', 'Настройка озвучки', '← → выбрать язык   ·   ↓ перейти к ключу');
         status.textContent = 'Ролик подключён';
-        language.focus();
+        yellowAvailable = m.yellow === true;
+        if (yellowAvailable) {
+          language.hidden = language.disabled = true;
+          document.querySelector('label[for="language"]').hidden = true;
+          view('setup', 'Включить озвучку', '');
+          back.hidden = true;
+          status.textContent = 'Язык: ' + language.options[language.selectedIndex].text + '. Жёлтая кнопка меняет язык во время просмотра.';
+          key.focus();
+        } else language.focus();
       }
       return;
     }
@@ -307,7 +332,7 @@
       if (action === 'Done' || action === 'Back') {
         e.preventDefault();
         editingKey = false;
-        (start.disabled ? language : start).focus();
+        (start.disabled ? (yellowAvailable ? key : language) : start).focus();
         return;
       }
       if (action === 'Enter') {
