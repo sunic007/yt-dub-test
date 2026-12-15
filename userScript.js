@@ -121,10 +121,13 @@ var FragmentClock = (function () {
 
   return AacFragmentClock;
 })();
-  var pages = 'https://sunic007.github.io', channel = pages + '/yt-dub-test/dub-v1.html';
+  var pages = 'https://sunic007.github.io', channel = pages + '/yt-dub-test/embed-v1.html';
   var mediaURLs = new WeakMap(), tracks = new WeakMap(), protectedSources=new WeakMap();
   document.addEventListener('encrypted',function(e){protectedSources.set(e.target,e.target.currentSrc);},true);
   var active = null, audioContext = null;
+  document.addEventListener('securitypolicyviolation',function(e){
+    if(active && String(e.blockedURI||'').indexOf('sunic007.github.io')>=0)end('YouTube запретил встроенное окно озвучки.');
+  });
   var panel = document.createElement('div');
   panel.id = 'minute-dub-status';
   panel.style.cssText = 'position:fixed;bottom:7%;left:5%;max-width:75%;z-index:2147483647;background:#151927;color:#f7f7ff;border-left:5px solid #b4adff;padding:.6em 1em;border-radius:10px;font:500 24px/1.4 system-ui,sans-serif;font-size:clamp(20px,1.7vw,40px);pointer-events:none';
@@ -156,6 +159,7 @@ var FragmentClock = (function () {
     return s.played ? 'Озвучено фраз: '+s.played : '';
   }
   function draw() {
+    panel.style.display=active && active.frameVisible?'none':'';
     if(document.body && !panel.parentNode)document.body.appendChild(panel);
     var text=label;
     if(active && active.running && !active.rotatingUntil && !active.video.paused &&
@@ -181,6 +185,29 @@ var FragmentClock = (function () {
   function post(s, kind, extra, transfer) {
     s.peer.postMessage(Object.assign({kind:kind,id:s.id},extra),pages,transfer||[]);
   }
+  var frameShown='position:fixed;left:0;top:0;width:100%;height:100%;border:0;z-index:2147483646;background:#101426';
+  var frameHidden='position:fixed;left:0;top:0;width:1px;height:1px;border:0;opacity:0;pointer-events:none;z-index:-1';
+  function focusPlayer(s){
+    try{s.frame.blur();}catch(e){}
+    try{window.focus();}catch(e){}
+    try{if(s.previousFocus && s.previousFocus.isConnected)s.previousFocus.focus();}catch(e){}
+  }
+  // The settings page lives in a frame of this same window, so no TV window switch is needed.
+  function hideFrame(s){
+    if(!s.frame || !s.frameVisible)return;
+    s.frameVisible=false;s.frame.style.cssText=frameHidden;s.frame.tabIndex=-1;
+    focusPlayer(s);s.manualReturn=true;draw();
+  }
+  function dropFrame(s){
+    if(!s.frame)return;
+    var visible=s.frameVisible;s.frameVisible=false;
+    if(visible)focusPlayer(s);
+    var keep=document.activeElement;
+    try{s.frame.remove();}catch(e){}
+    s.frame=null;
+    // Detaching a frame can clear focus in the TV browser; give it back to the player UI.
+    try{if(keep && keep!==document.body && keep.isConnected && document.activeElement!==keep)keep.focus();}catch(e){}
+  }
   function end(reason, notify) {
     var s=active;if(!s)return;
     active=null;
@@ -192,6 +219,7 @@ var FragmentClock = (function () {
 
     if(notify!==false && s.peer) {try{post(s,'stop',{detail:reason});}catch(e){}}
     s.pending=[]; s.busy=0; s.decoding=false;
+    dropFrame(s);
     lastStats=stats(s);label='Перевод завершён. '+reason+' Зелёная — настройки.';draw();
   }
   function unlisten(s){
@@ -255,7 +283,8 @@ var FragmentClock = (function () {
     if(active!==s)return false;
     var now=Date.now();
     if(s.video && !sameTrack(s,identify(s))){resetTrack(s,null);return false;}
-    if(!s.peer || s.peer.closed)end('Окно Pages закрыто.');
+    if(!s.peer || !s.frame || !s.frame.isConnected)end('Окно озвучки закрыто.');
+    else if(!s.lastBeat && now-s.created>15000)end('Встроенное окно озвучки не ответило.');
     else if(s.trackDeadline && now>=s.trackDeadline)end('Смена ролика не подтверждена.');
     else if(now>=s.deadline)end('Время ввода ключа истекло.');
     else if(s.geminiReady && now-s.lastBeat>6500)end('Окно перевода приостановлено или потеряло связь.');
@@ -437,6 +466,7 @@ var FragmentClock = (function () {
   document.addEventListener('visibilitychange',function(){if(document.hidden)recordDeparture();});
   function tick(s){
     if(!valid(s))return;
+    if(s.frameVisible && document.activeElement!==s.frame){try{s.frame.focus();}catch(e){}}
     s.lastTick=Date.now();
     if(Date.now()-s.beatAt>=950){
       try{post(s,'beat',{yellow:true,multiVideo:true});}catch(e){end('Окно недоступно.');return;}
@@ -472,10 +502,16 @@ var FragmentClock = (function () {
     try{
       var AC=window.AudioContext||window.webkitAudioContext;
       audioContext=audioContext||new AC();audioContext.resume().catch(function(){});
-      peer=window.open(channel+'#'+id,'_blank');
+      var previousFocus=document.activeElement;
+      var frame=document.createElement('iframe');
+      frame.setAttribute('allow','autoplay');
+      frame.style.cssText=frameShown;
+      frame.src=channel+'#'+id;
+      (document.body||document.documentElement).appendChild(frame);
+      peer=frame.contentWindow;
     }catch(e){}
-    if(!peer || peer.closed){label='Второе окно недоступно.';draw();return;}
-    var s={id:id,peer:peer,epoch:0,watchId:'',source:'',video:null,running:false,deadline:Date.now()+180000,
+    if(!peer || !frame){label='Встроенное окно озвучки недоступно.';draw();return;}
+    var s={id:id,peer:peer,frame:frame,frameVisible:true,previousFocus:previousFocus,created:Date.now(),epoch:0,watchId:'',source:'',video:null,running:false,deadline:Date.now()+180000,
       lastBeat:0,beatAt:0,pending:[],bytes:0,sent:0,sentSeconds:0,played:0,skipped:0,gaps:0,duplicates:0,latency:0,lag:0,maxLag:0,droppedSeconds:0,
       busy:0,decoding:false,node:null,track:null,mediaStart:0,decoded:null,replies:[],
       voice:null,duck:null,duckTimer:0,rotatingUntil:0,totalRtt:0,received:0,silent:0,waitingMedia:false};
@@ -491,7 +527,9 @@ var FragmentClock = (function () {
       s.waitingMedia=false;
       if(s.running){label='Gemini подключён. Перевод включён. Красная — остановить.';playNext(s);pump(s);draw();}
     };
-    label='Gemini: подключение через окно озвучки…';draw();
+    frame.onload=function(){if(active===s && s.frameVisible){try{frame.focus();}catch(e){}}};
+    try{frame.focus();}catch(e){}
+    label='Gemini: подключение…';draw();
     s.timer=setInterval(function(){tick(s);},200);
   }
   window.addEventListener('message',function(e){
@@ -503,7 +541,7 @@ var FragmentClock = (function () {
     }
     if(!valid(s))return;
     if(m.kind==='beat'){s.lastBeat=Date.now();return;}
-    if(m.kind==='returnRequested'){s.returnRequested=true;s.returnAck=false;return;}
+    if(m.kind==='returnRequested'){s.returnRequested=true;s.returnAck=false;hideFrame(s);return;}
     if(m.kind==='ready' && !s.geminiReady){
       if(m.multiVideo!==true){end('Обновите страницу озвучки для режима просмотра.');return;}
       s.canSwitch=m.canSwitch===true && languages.indexOf(m.language)>=0;
@@ -539,6 +577,12 @@ var FragmentClock = (function () {
     playNext(s);pump(s);draw();
   });
   document.addEventListener('keydown',function(e){
+    if(active && active.frameVisible){
+      e.preventDefault();e.stopImmediatePropagation();
+      if(e.keyCode===403 && !e.repeat)end('Остановлено с пульта.');
+      else{try{active.frame.focus();}catch(err){}}
+      return;
+    }
     if(e.repeat || (e.keyCode!==403 && e.keyCode!==404 && e.keyCode!==405))return;
     if(e.keyCode===405 && (!e.isTrusted || !active || !active.canSwitch))return;
     e.preventDefault();e.stopImmediatePropagation();
