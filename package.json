@@ -1,0 +1,14 @@
+{
+  "name": "yt-dub-minute",
+  "appName": "Перевод YouTube",
+  "version": "0.3.0",
+  "description": "Пробная минута перевода выбранного ролика через Gemini",
+  "packageType": "mods",
+  "websiteURL": "https://www.youtube.com/tv",
+  "main": "userScript.js",
+  "keys": [
+    "ColorF0Red",
+    "ColorF1Green"
+  ],
+  "license": "MIT"
+}
