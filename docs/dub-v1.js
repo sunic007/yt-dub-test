@@ -101,7 +101,7 @@
     if (!valid()) return;
     if (returnRequestedAt && Date.now() - returnRequestedAt >= 5000) {
       returnRequestedAt = 0;
-      status.textContent = 'YouTube ещё не подтвердил фокус. Попробуйте вернуться ещё раз или нажмите «Стоп».';
+      status.textContent = 'Чтобы открыть ролик, нажмите OK на кнопке «Вернуться к ролику».';
     }
     try { post('beat'); } catch (e) { finish('Связь с YouTube потеряна.', 'background'); }
   }
@@ -122,6 +122,8 @@
     view('connecting', 'Подключаем озвучку', 'Красная кнопка в YouTube останавливает перевод.');
     stop.disabled = false; back.focus(); status.textContent = 'Подключение к Google…';
     connect('');
+    // Opening the player must be requested in the OK/click handler, while it still has user activation.
+    if (state === 'setup') requestReturn();
   }
   function rotate() {
     if (!valid()) return;
@@ -180,8 +182,8 @@
             const clip = pendingClip; pendingClip = null;
             if (clip) processClip(clip);
           } else {
-            status.textContent = 'Gemini готов. Вернитесь в YouTube. Оставьте это окно открытым.';
-            back.disabled = false; back.focus(); post('ready'); requestReturn();
+            status.textContent = 'Gemini подключён. Если вы видите этот экран, выберите «Вернуться к ролику».';
+            back.disabled = false; post('ready'); post('returnRequested');
           }
         }
         const sc = m.serverContent;
@@ -218,7 +220,12 @@
     if (event.origin !== youtube || event.source !== peer || !m || m.id !== id || !valid()) return;
     if (m.kind === 'returnedFocus' && waitingForFocus) {
       returnRequestedAt = 0; waitingForFocus = false;
-      status.textContent = 'Перевод звучит в YouTube, когда в ролике есть речь.';
+      status.textContent = m.paused ? 'Ролик на паузе. Нажмите воспроизведение в YouTube.' : 'Ролик открыт в YouTube.';
+      return;
+    }
+    if (m.kind === 'playbackStarted') {
+      returnRequestedAt = 0; waitingForFocus = false;
+      status.textContent = 'Воспроизведение идёт. Перевод появится, когда Gemini ответит.';
       return;
     }
     if (m.kind === 'stop') {
@@ -275,10 +282,6 @@
       return;
     }
     if (!valid()) return;
-    if (state === 'setup' || state === 'resuming') {
-      try { peer.focus(); } catch (e) {}
-      return;
-    }
     returnRequestedAt = Date.now(); waitingForFocus = true;
     status.textContent = 'Возвращаемся к ролику…';
     try {
@@ -286,7 +289,7 @@
       peer.focus();
     } catch (e) {
       returnRequestedAt = 0;
-      status.textContent = 'Не удалось запросить возврат. Попробуйте ещё раз или нажмите «Стоп».';
+      status.textContent = 'Чтобы перейти в YouTube, выберите «Вернуться к ролику» и нажмите OK.';
     }
   }
   back.onclick = requestReturn;
