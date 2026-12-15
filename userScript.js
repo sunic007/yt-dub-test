@@ -458,7 +458,7 @@ var FragmentClock = (function () {
     var s=active,m=e.data;
     if(!s || !m || e.source!==s.peer || e.origin!==pages || m.id!==s.id || !valid(s))return;
     if(m.kind==='stop'){
-      var reasons={manual:'Остановлено пользователем.',network:'Связь с Gemini прервана.',timeout:'Истекло время ожидания.',background:'Окно перевода приостановлено или потеряло связь.',auth:'Google отклонил подключение.'};
+      var reasons={return_failed:'Телевизор не подтвердил возврат к ролику. Озвучка остановлена.',manual:'Остановлено пользователем.',network:'Связь с Gemini прервана.',timeout:'Истекло время ожидания.',background:'Окно перевода приостановлено или потеряло связь.',auth:'Google отклонил подключение.'};
       end(reasons[m.reason] || 'Сеанс завершён в окне перевода.',false);return;
     }
     if(m.kind==='beat'){s.lastBeat=Date.now();return;}
