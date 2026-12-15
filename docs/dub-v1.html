@@ -31,6 +31,9 @@ button:disabled{opacity:.65}
 #remote-hint{border-top:1px solid #3a4058;padding-top:.75em;margin:.5em 0 0;color:#c3c8e4;font-size:.85em}
 body:not([data-view="setup"]) .consent{display:none}
 @media(max-width:760px){main{padding:5vw}.stage{display:block}.intro,.desk{width:100%;padding-right:0}.desk{padding:1em}.wave{height:1.5em}h1{font-size:2.1em}}
+#remember-row{display:flex;align-items:center;gap:.5em;font-size:.84em}
+#remember{width:1.25em;min-height:0;height:1.25em;margin:0}
+#storage-note{font-size:.82em;color:#d2d5ef;margin:.4em 0}
 </style></head>
 <body data-view="waiting"><main>
 <div class="stage"><div class="intro">
@@ -43,14 +46,18 @@ body:not([data-view="setup"]) .consent{display:none}
 <select id="language" disabled><option value="ru">Русский</option><option value="en">Английский</option><option value="uz">Узбекский</option></select>
 <label for="key">Ключ Gemini</label>
 <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="Введите ключ" disabled>
+<label id="remember-row" hidden><input id="remember" type="checkbox">Запомнить на этом ТВ без пароля</label>
 </div>
 <div class="actions">
 <button id="start" hidden disabled>Начать</button>
 <button id="back" hidden disabled>Вернуться к ролику</button>
 <button id="stop" hidden disabled>Остановить</button>
 </div>
+<button id="forget" hidden>Забыть ключ</button>
+<p id="storage-note" role="status" hidden></p>
+<p id="gemini-status" data-state="disconnected" role="status">Gemini: нет подключения</p>
 <p id="status" role="status">Ожидаем связь с YouTube. Для запуска нажмите зелёную кнопку во время просмотра ролика.</p>
 <noscript><p>Для работы озвучки нужен JavaScript.</p></noscript>
 </div></div>
 <p id="remote-hint">Управление с пульта телевизора</p>
-</main><script src="dub-v1.js?v=return-once"></script></body></html>
+</main><script src="device-key-v1.js"></script><script src="dub-v1.js?v=device-key1"></script></body></html>
