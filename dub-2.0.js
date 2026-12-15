@@ -121,7 +121,7 @@ var FragmentClock = (function () {
 
   return AacFragmentClock;
 })();
-  var pages = 'https://sunic007.github.io', channel = pages + '/yt-dub-test/embed-v4.html';
+  var pages = 'https://sunic007.github.io', channel = pages + '/yt-dub-test/embed-v5.html';
   var mediaURLs = new WeakMap(), tracks = new WeakMap(), protectedSources=new WeakMap();
   document.addEventListener('encrypted',function(e){protectedSources.set(e.target,e.target.currentSrc);},true);
   var active = null, audioContext = null;
@@ -136,10 +136,11 @@ var FragmentClock = (function () {
   var languages=['ru','uz','en'], names={ru:'Русский',uz:'Узбекский',en:'Английский'};
   function cycleLanguage(s){
     if(!s.canSwitch || !valid(s))return;
+    s.usageNote='';
     s.target=languages[(languages.indexOf(s.target||s.language)+1)%languages.length];
     if(!s.switching){
       s.switching=true;
-      releaseAudio(s,false);s.replies=[];
+      releaseAudio(s);
     }
     clearTimeout(s.languageTimer);
     s.languageTimer=setTimeout(function(){
@@ -150,7 +151,7 @@ var FragmentClock = (function () {
       if(s.outstanding && s.target===s.outstanding.target)return;
       var revision=++s.revision;
       s.outstanding={target:s.target,revision:revision};
-      s.busy=0;s.switchDeadline=Date.now()+20000;
+      s.switchDeadline=Date.now()+20000;
       try{post(s,'setLanguage',{language:s.target,revision:revision});}catch(e){end('Не удалось сменить язык.');}
     },500);
     draw();
@@ -191,10 +192,7 @@ var FragmentClock = (function () {
     panel.style.display=active && active.frameVisible?'none':'';
     if(document.body && !panel.parentNode)document.body.appendChild(panel);
     var text=label;
-    if(chooser){
-      var item=chooserItems[chooser.index];
-      text='Перевод на:  ‹  '+(item.language?names[item.language]:item.title)+'  ›     ← → выбрать · OK — '+(item.language?'включить':'открыть')+' · Назад — отмена';
-    }
+    if(chooser)text=chooserText();
     if(!chooser && active && active.running && !active.rotatingUntil && !active.video.paused &&
         !active.sent && Date.now()-active.started>3000){
       var b=active.video.buffered,ahead=0;
@@ -246,28 +244,69 @@ var FragmentClock = (function () {
     try{s.frame.focus();}catch(e){}
     draw();
   }
-  // Green opens a one-line chooser in the status panel instead of a full-screen page.
-  var chooserItems=[{language:'ru'},{language:'uz'},{language:'en'},{title:'Сменить ключ Gemini'}], chooser=null, swallowUntil=0;
+  // Green opens a one-line menu in the status panel: before a session it starts translation,
+  // during a session it changes settings on the fly.
+  var chooser=null, swallowUntil=0;
+  function menuRows(){
+    var rows=[
+      {title:'Перевод на',value:function(){return names[languages[chooser.language]];},
+        step:function(d){chooser.language=(chooser.language+d+languages.length)%languages.length;}},
+      {title:'Голос',value:function(){return voiceList[chooser.voice]||'авто';},
+        step:function(d){chooser.voice=(chooser.voice+d+voiceList.length)%voiceList.length;}},
+      {title:'Громкость перевода',value:function(){return gainLevels[gainIndex].name;},
+        step:function(d){
+          gainIndex=Math.max(0,Math.min(gainLevels.length-1,gainIndex+d));remember('ytDubGain',gainIndex);
+          if(voiceBus && voiceBus.gain)voiceBus.gain.value=gainLevels[gainIndex].gain;
+        }},
+      {title:'Оригинал',value:function(){return duckModes[duckMode].name;},
+        step:function(d){setDuck(active,(duckMode+d+duckModes.length)%duckModes.length);}}
+    ];
+    if(!active)rows.push({title:'Ключ Gemini',key:true,value:function(){return 'сменить';},step:function(){}});
+    return rows;
+  }
   function openChooser(){
-    var index=0;
-    try{var saved=localStorage.getItem('ytDubLanguage');for(var i=0;i<chooserItems.length;i++)if(chooserItems[i].language===saved)index=i;}catch(e){}
-    chooser={index:index};armChooser();draw();
+    var language=0,s=active;
+    var current=s && s.language || null;
+    try{current=current||localStorage.getItem('ytDubLanguage');}catch(e){}
+    if(languages.indexOf(current)>=0)language=languages.indexOf(current);
+    var voice=s?Math.max(0,voiceList.indexOf(s.voice||'')):voiceIndex;
+    chooser={row:0,language:language,voice:voice,usage:''};
+    if(s && s.running){noteUsage(s);chooser.usage=s.usageNote;s.usageNote='';}
+    armChooser();previousPanelText='';draw();
   }
   function armChooser(){
     clearTimeout(chooser.timer);
-    chooser.timer=setTimeout(function(){chooser=null;previousPanelText='';draw();},20000);
+    chooser.timer=setTimeout(function(){chooser=null;previousPanelText='';draw();},active?12000:20000);
   }
   function closeChooser(){if(chooser){clearTimeout(chooser.timer);chooser=null;previousPanelText='';draw();}}
+  function chooserText(){
+    var rows=menuRows(),row=rows[Math.min(chooser.row,rows.length-1)];
+    return row.title+':  ‹  '+row.value()+'  ›     ↑↓ ещё · OK — '+(row.key?'открыть':active?'готово':'включить')+chooser.usage;
+  }
+  function requestSettings(s){
+    if(!s.canSwitch || !valid(s) || (s.target===s.language && s.voiceWanted===s.voice))return;
+    s.switching=true;releaseAudio(s);
+    var revision=++s.revision;
+    s.outstanding={target:s.target,voice:s.voiceWanted,revision:revision};
+    s.switchDeadline=Date.now()+20000;
+    try{post(s,'setLanguage',{language:s.target,voice:s.voiceWanted,revision:revision});}catch(e){end('Не удалось сменить настройки.');}
+    draw();
+  }
   function chooserKey(e){
-    var code=e.keyCode;
-    if(code===37 || code===39){
-      chooser.index=(chooser.index+(code===39?1:chooserItems.length-1))%chooserItems.length;armChooser();draw();
-    }else if(code===13 || code===404){
+    var code=e.keyCode,rows=menuRows(),row=rows[Math.min(chooser.row,rows.length-1)];
+    if(code===37 || code===39){row.step(code===39?1:-1);armChooser();draw();}
+    else if(code===38 || code===40){chooser.row=(Math.min(chooser.row,rows.length-1)+(code===40?1:rows.length-1))%rows.length;armChooser();draw();}
+    else if(code===13 || code===404){
       if(!e.isTrusted)return;
-      var item=chooserItems[chooser.index];closeChooser();
-      if(item.language){try{localStorage.setItem('ytDubLanguage',item.language);}catch(err){}start({auto:true,language:item.language});}
-      else start({auto:false});
-    }else if(code===10009 || code===461 || code===27 || code===8 || code===403)closeChooser();
+      var language=languages[chooser.language],voice=chooser.voice,s=active;
+      closeChooser();
+      if(row.key && !s){start({auto:false});return;}
+      remember('ytDubLanguage',language);remember('ytDubVoice',voice);voiceIndex=voice;
+      if(!s){start({auto:true,language:language});return;}
+      s.target=language;s.voiceWanted=voiceList[voice];requestSettings(s);
+    }
+    else if(code===403){var live=active;closeChooser();if(live)end('Остановлено с пульта.');}
+    else if(code===10009 || code===461 || code===27 || code===8)closeChooser();
   }
   function dropFrame(s){
     if(!s.frame)return;
@@ -282,14 +321,13 @@ var FragmentClock = (function () {
   function end(reason, notify) {
     var s=active;if(!s)return;
     active=null;
+    if(chooser){clearTimeout(chooser.timer);chooser=null;}
     clearInterval(s.timer);clearTimeout(s.languageTimer);
     unlisten(s);
-    releaseAudio(s,false);
-    s.decoded=s.voice=null;
-    s.replies=[];
-
+    releaseAudio(s);
+    s.decoded=null;
     if(notify!==false && s.peer) {try{post(s,'stop',{detail:reason});}catch(e){}}
-    s.pending=[]; s.busy=0; s.decoding=false;
+    s.pending=[]; s.decoding=false;
     dropFrame(s);
     lastStats=stats(s);label='Перевод выключен.'+(reason && reason!=='Остановлено с пульта.'?' '+reason:'');draw();
   }
@@ -342,9 +380,9 @@ var FragmentClock = (function () {
   }
   function sameTrack(s,t){return t && t.video===s.video && t.id===s.watchId && t.src===s.source && t.lang===s.sourceLanguage;}
   function resetTrack(s,t){
-    unlisten(s);releaseAudio(s,false);
+    unlisten(s);releaseAudio(s);
     if(s.source){s.previousSource=s.source;s.previousId=s.watchId;}
-    s.pending=[];s.bytes=0;s.busy=0;s.decoding=false;s.decoded=null;s.replies=[];s.track=null;s.waitingMedia=false;s.streamPos=null;
+    s.pending=[];s.bytes=0;s.decoding=false;s.decoded=null;s.track=null;s.waitingMedia=false;s.streamPos=null;
     s.running=false;s.trackAck=false;s.video=t?t.video:null;s.watchId=t?t.id:'';s.source=t?t.src:'';
     s.sourceLanguage=t?t.lang:'';s.epoch++;s.trackDeadline=Date.now()+20000;
     post(s,'trackChanged',{epoch:s.epoch,active:!!t,sourceLanguage:s.sourceLanguage||null});
@@ -478,11 +516,6 @@ var FragmentClock = (function () {
     };
   }catch(e){label='Перехват открытого AAC недоступен.';draw();return;}
 
-  function discardHead(s) {
-    var item=s.pending.shift();
-    s.bytes-=item.bytes.length;s.skipped++;
-    s.droppedSeconds+=Math.max(0,item.end-Math.max(item.start,s.mediaStart));
-  }
   // Streaming mode (same as the Gemini Live Translate guide): source audio goes out as a
   // continuous 16 kHz stream slightly ahead of playback, translated audio is played as it arrives.
   var LEAD=2.5, CHUNK=0.2;
@@ -578,21 +611,27 @@ var FragmentClock = (function () {
       else{var original=s.video.volume,applied=original*mode.level;s.video.volume=applied;s.duck={original:original,applied:applied};}
     }catch(e){}
   }
+  function remember(key,value){try{localStorage.setItem(key,String(value));}catch(e){}}
+  function stored(key,count,fallback){try{var v=parseInt(localStorage.getItem(key),10);if(v>=0 && v<count)return v;}catch(e){}return fallback;}
+  function setDuck(s,index){
+    duckMode=index;remember('ytDubOriginal',index);
+    if(s && s.duck){var timer=s.duckTimer;s.duckTimer=0;restoreVolume(s);duck(s);s.duckTimer=timer;}
+  }
   function cycleDuck(s){
-    duckMode=(duckMode+1)%duckModes.length;
-    try{localStorage.setItem('ytDubOriginal',String(duckMode));}catch(e){}
-    var ducked=!!s.duck,timer=s.duckTimer;
-    if(ducked){s.duckTimer=0;restoreVolume(s);duck(s);s.duckTimer=timer;}
+    setDuck(s,(duckMode+1)%duckModes.length);
     s.usageNote=' · оригинал: '+duckModes[duckMode].name;
     previousPanelText='';draw();
   }
+  // Loudness of the translated voice and an optional prebuilt voice.
+  var gainLevels=[{name:'50%',gain:1},{name:'100%',gain:2},{name:'150%',gain:3},{name:'200%',gain:4}], gainIndex=stored('ytDubGain',4,1);
+  var voiceList=['','Puck','Charon','Kore','Fenrir','Aoede','Leda','Orus','Zephyr'], voiceIndex=stored('ytDubVoice',9,0);
   // Translated speech goes through a gain stage with a limiter so it stays above the original.
   var voiceBus=null;
   function voiceOutput(){
     if(voiceBus)return voiceBus;
     try{
       var gain=audioContext.createGain(),limiter=audioContext.createDynamicsCompressor();
-      gain.gain.value=2;
+      gain.gain.value=gainLevels[gainIndex].gain;
       limiter.threshold.value=-6;limiter.knee.value=6;limiter.ratio.value=12;limiter.attack.value=0.003;limiter.release.value=0.15;
       gain.connect(limiter);limiter.connect(audioContext.destination);voiceBus=gain;
     }catch(e){voiceBus=audioContext.destination;}
@@ -600,9 +639,8 @@ var FragmentClock = (function () {
   }
   function releaseAudio(s){
     (s.voices||[]).forEach(function(node){node.onended=null;try{node.stop();}catch(e){}try{node.disconnect();}catch(e){}});
-    s.voices=[];s.voiceEnd=0;s.voice=s.node=null;restoreVolume(s);
+    s.voices=[];s.voiceEnd=0;restoreVolume(s);
   }
-  function playNext(){}
   // Translated speech arrives as a stream of small 24 kHz chunks: play them back to back.
   function voiceIn(s,buffer){
     if(!s.running || s.switching || s.video.paused || s.waitingMedia || audioContext.state!=='running')return;
@@ -637,7 +675,7 @@ var FragmentClock = (function () {
     if(!s.frameVisible && s.frame && document.activeElement===s.frame)focusPlayer(s);   // the hidden frame must not hold the remote
     s.lastTick=Date.now();
     if(Date.now()-s.beatAt>=950){
-      try{post(s,'beat',{yellow:true,multiVideo:true,auto:s.auto,language:s.wanted});}catch(e){end('Окно недоступно.');return;}
+      try{post(s,'beat',{yellow:true,multiVideo:true,auto:s.auto,language:s.wanted,voice:s.voiceWanted});}catch(e){end('Окно недоступно.');return;}
       s.beatAt=Date.now();draw();
     }
     var foreground=document.visibilityState==='visible' && document.hasFocus();
@@ -663,12 +701,12 @@ var FragmentClock = (function () {
       label=runLabel(s);post(s,'playbackStarted');draw();
     }
     if(s.running){
-      playNext(s);pump(s);
+      pump(s);
       if(active===s && Date.now()-s.usageSavedAt>30000){s.usageSavedAt=Date.now();saveUsage(s);}
     }
   }
   function start(options){
-    var auto=!!(options && options.auto);
+    var auto=!!(options && options.auto), startVoice=voiceList[voiceIndex];
     var id=Array.from(crypto.getRandomValues(new Uint8Array(16)),function(x){return ('0'+x.toString(16)).slice(-2);}).join('');
     var peer;
     try{
@@ -685,20 +723,20 @@ var FragmentClock = (function () {
     }catch(e){}
     if(!peer || !frame){label='Встроенное окно озвучки недоступно.';draw();return;}
     var s={id:id,peer:peer,frame:frame,frameVisible:!auto,auto:auto,wanted:auto?options.language:null,previousFocus:previousFocus,created:Date.now(),epoch:0,watchId:'',source:'',video:null,running:false,deadline:Date.now()+600000,
-      lastBeat:0,beatAt:0,pending:[],bytes:0,sent:0,sentSeconds:0,played:0,skipped:0,gaps:0,duplicates:0,latency:0,lag:0,maxLag:0,droppedSeconds:0,
-      busy:0,decoding:false,node:null,track:null,mediaStart:0,decoded:null,replies:[],
-      voice:null,duck:null,duckTimer:0,voices:[],voiceEnd:0,voiceSeconds:0,streamPos:null,savedIn:0,savedOut:0,usageNote:'',usageSavedAt:0,rotatingUntil:0,totalRtt:0,received:0,silent:0,waitingMedia:false};
+      lastBeat:0,beatAt:0,pending:[],bytes:0,sent:0,sentSeconds:0,played:0,skipped:0,decoding:false,track:null,mediaStart:0,decoded:null,
+      duck:null,duckTimer:0,voices:[],voiceEnd:0,voiceSeconds:0,streamPos:null,savedIn:0,savedOut:0,usageNote:'',usageSavedAt:0,
+      rotatingUntil:0,waitingMedia:false,voice:startVoice,voiceWanted:startVoice};
     active=s;
     s.interrupt=function(){if(active===s && s.video)resetTrack(s,null);};
     s.onPause=function(){
       if(active!==s || !s.running)return;
-      s.waitingMedia=true;releaseAudio(s,true);
+      s.waitingMedia=true;releaseAudio(s);
       label='Перевод на паузе.';draw();
     };
     s.onPlay=function(){
       if(active!==s)return;
       s.waitingMedia=false;
-      if(s.running){label=runLabel(s);playNext(s);pump(s);draw();}
+      if(s.running){label=runLabel(s);pump(s);draw();}
     };
     frame.onload=function(){if(active===s && s.frameVisible){try{frame.focus();}catch(e){}}};
     if(!auto){try{frame.focus();}catch(e){}}
@@ -716,6 +754,7 @@ var FragmentClock = (function () {
     if(!valid(s))return;
     if(m.kind==='beat'){s.lastBeat=Date.now();return;}
     if(m.kind==='needKey'){showFrame(s);return;}
+    if(m.kind==='voiceRejected'){s.voice=s.voiceWanted='';voiceIndex=0;remember('ytDubVoice',0);s.usageNote=' · этот голос недоступен';previousPanelText='';draw();return;}
     if(m.kind==='returnRequested'){s.returnRequested=true;s.returnAck=false;hideFrame(s);return;}
     if(m.kind==='ready' && !s.geminiReady){
       if(m.multiVideo!==true){end('Обновите страницу озвучки для режима просмотра.');return;}
@@ -729,6 +768,7 @@ var FragmentClock = (function () {
       var change=s.outstanding;
       if(!change || m.language!==change.target || m.revision!==change.revision)return;
       s.outstanding=null;s.switchDeadline=0;s.rotatingUntil=0;s.language=m.language;
+      if(change.voice!==undefined)s.voice=change.voice;
       if(s.running && s.sourceLanguage===s.language)resetTrack(s,null);
       if(s.running)label=runLabel(s);
       s.switching=s.target!==s.language;draw();pump(s);return;
@@ -738,7 +778,7 @@ var FragmentClock = (function () {
       return;   // a session renewal takes about a second: no message needed
     }
     if(m.kind==='rotated' && s.rotatingUntil){
-      s.rotatingUntil=0;if(s.busy)s.turnDeadline=Date.now()+14000;
+      s.rotatingUntil=0;
       label=runLabel(s);draw();return;
     }
     if(m.kind==='voice' && m.epoch===s.epoch && m.pcm instanceof ArrayBuffer && m.pcm.byteLength%2===0 && m.pcm.byteLength<=960000){voiceIn(s,m.pcm);draw();}
@@ -766,12 +806,7 @@ var FragmentClock = (function () {
       if(e.keyCode===406)cycleDuck(active);
       else if(e.keyCode===405)cycleLanguage(active);
       else if(e.keyCode===403)end('Остановлено с пульта.');
-      else if(e.isTrusted && (active.geminiReady || active.returnRequested)){
-        active.manualReturn=true;active.returnRequested=true;active.returnAck=false;
-        if(active.running){noteUsage(active);active.usageNote+=' · красная — стоп, жёлтая — язык, синяя — громкость';}
-        previousPanelText='';
-        tick(active);draw();
-      }
+      else if(e.keyCode===404 && e.isTrusted && active.geminiReady){swallowUntil=Date.now()+500;openChooser();}
     }
     else if(e.keyCode===404 && e.isTrusted){swallowUntil=Date.now()+500;openChooser();}
   },true);
