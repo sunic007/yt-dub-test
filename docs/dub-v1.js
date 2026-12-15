@@ -90,16 +90,17 @@
   function valid() {
     if (state === 'stopped') return false;
     const now = Date.now();
-    if (peer.closed || (startedAt && lastBeat && now - lastBeat >= heartbeatLimit)) finish('Связь с YouTube потеряна.', 'background');
+    if (waitingForFocus && !peer.closed && startedAt && lastBeat && now - lastBeat >= heartbeatLimit) returnFailed();
+    else if (peer.closed || (startedAt && lastBeat && now - lastBeat >= heartbeatLimit)) finish('Связь с YouTube потеряна.', 'background');
     else if (now < registeredAt || now < lastBeat || now < startedAt) finish('Часы телевизора изменились. Перевод остановлен.', 'limit');
     else if ((turnDeadline && now >= turnDeadline) || (!startedAt && now - registeredAt >= 180000)) finish('Время ожидания истекло.', 'timeout');
     return state !== 'stopped';
   }
   function heartbeat() {
     if (!valid()) return;
-    if (returnRequestedAt && Date.now() - returnRequestedAt >= 5000) {
-      returnRequestedAt = 0;
-      status.textContent = 'Чтобы открыть ролик, нажмите OK на кнопке «Вернуться к ролику».';
+    if (waitingForFocus && returnRequestedAt && (Date.now() - returnRequestedAt) >= 10000) {
+      returnFailed();
+      return;
     }
     try { post('beat'); } catch (e) { finish('Связь с YouTube потеряна.', 'background'); }
   }
@@ -198,8 +199,8 @@
             const clip = pendingClip; pendingClip = null;
             if (clip) processClip(clip);
           } else {
-            status.textContent = 'Gemini подключён. Если вы видите этот экран, выберите «Вернуться к ролику».';
-            back.disabled = false; post('ready', {language:selectedLanguage(),canSwitch:true}); post('returnRequested');
+            status.textContent = waitingForFocus ? 'Переключаемся на ролик…' : 'Ролик открыт в YouTube.';
+            back.hidden = waitingForFocus; back.disabled = false; post('ready', {language:selectedLanguage(),canSwitch:true});
           }
         }
         const sc = m.serverContent;
@@ -236,12 +237,12 @@
     if (event.origin !== youtube || event.source !== peer || !m || m.id !== id || !valid()) return;
     if (m.kind === 'setLanguage') { changeLanguage(m); return; }
     if (m.kind === 'returnedFocus' && waitingForFocus) {
-      returnRequestedAt = 0; waitingForFocus = false;
+      returnRequestedAt = 0; waitingForFocus = false; back.hidden = false;
       status.textContent = m.paused ? 'Ролик на паузе. Нажмите воспроизведение в YouTube.' : 'Ролик открыт в YouTube.';
       return;
     }
     if (m.kind === 'playbackStarted') {
-      returnRequestedAt = 0; waitingForFocus = false;
+      returnRequestedAt = 0; waitingForFocus = false; back.hidden = false;
       status.textContent = 'Воспроизведение идёт. Перевод появится, когда Gemini ответит.';
       return;
     }
@@ -273,6 +274,8 @@
     if (!(m.pcm instanceof ArrayBuffer) || !m.pcm.byteLength || m.pcm.byteLength > 128000 || m.pcm.byteLength % 2) {
       finish('Получен неподдерживаемый фрагмент.', 'network'); return;
     }
+    // Receiving authenticated playback data confirms return with older senders too.
+    waitingForFocus = false; returnRequestedAt = 0;
     if (state === 'resuming') {
       if (pendingClip) { finish('Очередь перевода переполнена.', 'limit'); return; }
       pendingClip = m; return;
@@ -299,6 +302,11 @@
   }
   start.onclick = begin;
   stop.onclick = () => finish('Озвучка завершена.', 'manual');
+  function returnFailed() {
+    finish('Телевизор не подтвердил возврат к ролику. Озвучка остановлена.', 'return_failed');
+    back.textContent = 'Закрыть окно';
+    window.close();
+  }
   function requestReturn() {
     if (state === 'armed' || state === 'waiting') finish('Настройки закрыты.', 'manual');
     if (state === 'stopped') {
@@ -307,14 +315,16 @@
       return;
     }
     if (!valid()) return;
+    if (waitingForFocus) return;
     returnRequestedAt = Date.now(); waitingForFocus = true;
+    back.hidden = true;
+    if (!stop.disabled) stop.focus();
     status.textContent = 'Возвращаемся к ролику…';
     try {
       post('returnRequested');
       peer.focus();
     } catch (e) {
-      returnRequestedAt = 0;
-      status.textContent = 'Чтобы перейти в YouTube, выберите «Вернуться к ролику» и нажмите OK.';
+      returnFailed();
     }
   }
   back.onclick = requestReturn;
@@ -343,7 +353,7 @@
     }
     if (action === 'Back') {
       e.preventDefault();
-      if (!e.repeat) requestReturn();
+      if (!e.repeat) { if (waitingForFocus) returnFailed(); else requestReturn(); }
       return;
     }
     if (active === language && (action === 'Left' || action === 'Right')) {
