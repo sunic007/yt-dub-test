@@ -47,7 +47,7 @@
       key.disabled = true;
       start.disabled = false; forget.hidden = false;
       note('Ключ сохранён на этом телевизоре.');
-      start.focus();
+      (multiVideo && !language.hidden ? language : start).focus();
     } catch (e) {
       if (state !== 'armed') return;
       note('Хранилище недоступно. Можно ввести ключ на один сеанс.');
@@ -114,6 +114,8 @@
   let apiKey = '', resumeHandle = '', rotationPending = false, pendingClip = null;
   let lastRotation = 0, inputCredit = 256000, creditUpdatedAt = 0;
   let state = 'waiting', socket = null, chunks = [], size = 0;
+  let multiVideo = false, initialReady = false, epoch = 0, trackActive = false, trackReady = false;
+  let trackLanguage = null, turnLanguage = null, transcript = '', hasAudio = false;
   let languageRevision = 0, yellowAvailable = false;
   let returnRequestedAt = 0, waitingForFocus = false;
   const tick = setInterval(heartbeat, 1000);
@@ -161,7 +163,7 @@
     clearInterval(tick);
     key.value = ''; key.disabled = true; start.disabled = true; stop.disabled = true;
     savedKey = ''; saveRequested = false; apiKey = ''; resumeHandle = ''; pendingClip = null; rotationPending = false;
-    chunks = []; size = 0;
+    clearTurn();
     closeSocket();
     status.textContent = text;
     back.textContent = 'Вернуться в YouTube';
@@ -212,13 +214,38 @@
     socket.onmessage = socket.onopen = socket.onerror = socket.onclose = null;
     socket.close(); socket = null;
   }
-  function changeLanguage(m) {
-    if (!yellowAvailable || !apiKey || !Number.isSafeInteger(m.revision) || m.revision <= languageRevision ||
-        !Object.prototype.hasOwnProperty.call(instructions, m.language)) return;
-    languageRevision = m.revision;
+  function clearTurn() {
+    chunks = []; size = 0; transcript = ''; turnLanguage = null;
+  }
+  function clearContext() {
     closeSocket();
     resumeHandle = ''; pendingClip = null; rotationPending = false;
-    chunks = []; size = 0; lastRotation = 0;
+    clearTurn();
+    hasAudio = false; lastRotation = 0; turnDeadline = 0;
+    state = 'idle'; connection('disconnected');
+  }
+  function announceTrack() {
+    if (!multiVideo || !epoch || trackReady || (trackActive && state !== 'ready')) return;
+    trackReady = true;
+    post('trackReady', {epoch:epoch});
+  }
+  function changeTrack(m) {
+    if (!multiVideo || !initialReady || !Number.isSafeInteger(m.epoch) || m.epoch <= epoch) return;
+    epoch = m.epoch; trackReady = false; trackActive = m.active !== false;
+    const code = typeof m.sourceLanguage === 'string' && /^[a-z]{2,3}(?:-[a-z0-9]+)*$/i.test(m.sourceLanguage) ?
+      m.sourceLanguage.split('-')[0].toLowerCase() : null;
+    trackLanguage = ({rus:'ru',eng:'en',uzb:'uz'})[code] || code;
+    pendingClip = null; lastSeq = -1;
+    // A Live resumption handle includes prior audio. Reuse only a pristine connection.
+    if (hasAudio) clearContext();
+    if (trackActive && state === 'idle') connect('');
+    announceTrack();
+  }
+  function changeLanguage(m) {
+    if (!yellowAvailable || !apiKey || !initialReady || !Number.isSafeInteger(m.revision) || m.revision <= languageRevision ||
+        !Object.prototype.hasOwnProperty.call(instructions, m.language)) return;
+    languageRevision = m.revision;
+    clearContext();
     language.value = m.language;
     connect('', true);
   }
@@ -246,15 +273,18 @@
     try {
       socket = new WebSocket('wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=' + encodeURIComponent(apiKey));
     } catch (e) { finish('Не удалось открыть соединение с Google.', 'network'); return; }
+    const ws = socket;
     socket.binaryType = 'arraybuffer';
     socket.onopen = function () {
+      if (socket !== ws || !valid()) return;
       try {
-        send({setup:{model:'models/gemini-4-live',sessionResumption:handle ? {handle:handle} : {},contextWindowCompression:{slidingWindow:{}},generationConfig:{responseModalities:['AUDIO'],speechConfig:{languageCode:speechCodes[selectedLanguage()]}},realtimeInputConfig:{automaticActivityDetection:{disabled:true}},systemInstruction:{parts:[{text:instructions[selectedLanguage()]}]}}});
+        const prompt = instructions[selectedLanguage()] + (multiVideo ? ' Stay silent if the speech is already in the target language.' : '');
+        send({setup:{model:'models/gemini-4-live',sessionResumption:handle ? {handle:handle} : {},contextWindowCompression:{slidingWindow:{}},generationConfig:{responseModalities:['AUDIO'],speechConfig:{languageCode:speechCodes[selectedLanguage()]}},realtimeInputConfig:{automaticActivityDetection:{disabled:true}},inputAudioTranscription:multiVideo ? {} : undefined,systemInstruction:{parts:[{text:prompt}]}}});
       } catch (e) { finish('Не удалось настроить соединение.', 'network'); }
     };
-    socket.onerror = socket.onclose = () => finish('Связь с Google прервана.', 'network');
+    socket.onerror = socket.onclose = () => { if (socket === ws) finish('Связь с Google прервана.', 'network'); };
     socket.onmessage = function (event) {
-      if (!valid()) return;
+      if (socket !== ws || !valid()) return;
       try {
         const m = JSON.parse(typeof event.data === 'string' ? event.data : new TextDecoder().decode(event.data));
         if (m.error) {
@@ -287,14 +317,19 @@
             status.textContent = 'Связь восстановлена.'; post('rotated');
             const clip = pendingClip; pendingClip = null;
             if (clip) processClip(clip);
-          } else {
+          } else if (!initialReady) {
+            initialReady = true;
             status.textContent = waitingForFocus ? 'Переключаемся на ролик…' : 'Ролик открыт в YouTube.';
-            back.hidden = waitingForFocus; back.disabled = false; post('ready', {language:selectedLanguage(),canSwitch:true});
+            back.hidden = waitingForFocus; back.disabled = false; post('ready', {language:selectedLanguage(),canSwitch:true,multiVideo:multiVideo});
           }
+          announceTrack();
         }
         const sc = m.serverContent;
         if (state !== 'turn' || !sc) return;
         if (sc.interrupted) { finish('Google прервал перевод.', 'network'); return; }
+        if (multiVideo && sc.inputTranscription && typeof sc.inputTranscription.text === 'string') {
+          transcript += sc.inputTranscription.text.slice(0, 2048 - transcript.length);
+        }
         for (const part of (sc.modelTurn && sc.modelTurn.parts) || []) {
           const d = part.inlineData;
           if (!d || !/^audio\/pcm(?:;\s*rate=24000)?$/i.test(d.mimeType)) continue;
@@ -306,15 +341,16 @@
         }
         if (sc.turnComplete) {
           if (!valid()) return;
-          if (size) {
+          const reason = multiVideo ? window.dubSpeechLanguage.permit(turnLanguage, selectedLanguage(), transcript) : 'allow';
+          if (size && reason === 'allow') {
             const audio = new Uint8Array(size);
             let offset = 0;
             for (const part of chunks) { audio.set(part, offset); offset += part.length; }
-            post('reply', {seq:lastSeq, pcm:audio.buffer}, [audio.buffer]);
+            post('reply', {epoch:epoch, seq:lastSeq, pcm:audio.buffer}, [audio.buffer]);
           } else {
-            post('reply', {seq:lastSeq, silent:true});
+            post('reply', {epoch:epoch, seq:lastSeq, silent:true, reason:reason === 'allow' ? undefined : reason});
           }
-          chunks = []; size = 0;
+          clearTurn();
           state = 'ready'; turnDeadline = 0;
           if (rotationPending) rotate();
         }
@@ -324,10 +360,11 @@
   window.addEventListener('message', function (event) {
     const m = event.data;
     if (event.origin !== youtube || event.source !== peer || !m || m.id !== id || !valid()) return;
+    if (m.kind === 'trackChanged') { changeTrack(m); return; }
     if (m.kind === 'setLanguage') { changeLanguage(m); return; }
     if (m.kind === 'returnedFocus' && waitingForFocus) {
       returnRequestedAt = 0; waitingForFocus = false; back.hidden = false;
-      status.textContent = m.paused ? 'Ролик на паузе. Нажмите воспроизведение в YouTube.' : 'Ролик открыт в YouTube.';
+      status.textContent = m.home ? 'Автоперевод включён. Откройте ролик в YouTube.' : m.paused ? 'Ролик на паузе. Нажмите воспроизведение в YouTube.' : 'Ролик открыт в YouTube.';
       return;
     }
     if (m.kind === 'playbackStarted') {
@@ -343,11 +380,18 @@
     if (m.kind === 'beat') {
       lastBeat = Date.now();
       if (state === 'waiting') {
+        multiVideo = m.multiVideo === true && !!byId('session-consent') && !!window.dubSpeechLanguage && typeof window.dubSpeechLanguage.permit === 'function';
         state = 'armed'; back.disabled = false; language.disabled = false; key.disabled = false; start.disabled = !key.value.trim();
         view('setup', 'Настройка озвучки', '← → выбрать язык   ·   ↓ перейти к ключу');
         status.textContent = 'Ролик подключён';
         yellowAvailable = m.yellow === true;
-        if (yellowAvailable) {
+        if (multiVideo) {
+          document.getElementById('session-consent').textContent = 'При включении речь из поддерживаемых роликов, которые вы откроете в этом сеансе YouTube, будет автоматически отправляться в Gemini. Красная кнопка завершает сеанс. Действует ваш тариф Google.';
+          start.textContent = 'Включить автоперевод';
+          view('setup', 'Автоперевод YouTube', '← → выбрать язык   ·   ↓ продолжить');
+          status.textContent = 'Выберите язык один раз, затем открывайте ролики в YouTube.';
+          language.focus();
+        } else if (yellowAvailable) {
           language.hidden = language.disabled = true;
           document.querySelector('label[for="language"]').hidden = true;
           view('setup', 'Включить озвучку', '');
@@ -360,6 +404,7 @@
       return;
     }
     if (m.kind !== 'clip' || (state !== 'ready' && state !== 'resuming') ||
+        (multiVideo && (!trackActive || !trackReady || m.epoch !== epoch)) ||
         !Number.isSafeInteger(m.seq) || m.seq <= lastSeq) return;
     if (!(m.pcm instanceof ArrayBuffer) || !m.pcm.byteLength || m.pcm.byteLength > 128000 || m.pcm.byteLength % 2) {
       finish('Получен неподдерживаемый фрагмент.', 'network'); return;
@@ -373,7 +418,12 @@
     processClip(m);
   });
   function processClip(m) {
-    if (!valid() || state !== 'ready') return;
+    if (!valid() || state !== 'ready' || (multiVideo && (!trackActive || !trackReady || m.epoch !== epoch))) return;
+    if (multiVideo && trackLanguage === selectedLanguage()) {
+      lastSeq = m.seq;
+      post('reply', {epoch:epoch, seq:lastSeq, silent:true, reason:'sameLanguage'});
+      return;
+    }
     const now = Date.now();
     // Allow two adjacent four-second turns as a burst, then at most one second of audio per elapsed second.
     inputCredit = Math.min(256000, inputCredit + Math.max(0, now - creditUpdatedAt) * 32);
@@ -381,6 +431,7 @@
     if (m.pcm.byteLength > inputCredit) { finish('Речь поступает быстрее воспроизведения.', 'limit'); return; }
     inputCredit -= m.pcm.byteLength;
     state = 'turn'; lastSeq = m.seq; turnDeadline = Date.now() + 20000;
+    hasAudio = true; turnLanguage = trackLanguage;
     const pcm = new Uint8Array(m.pcm);
     try {
       send({realtimeInput:{activityStart:{}}});
