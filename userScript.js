@@ -418,7 +418,7 @@ var FragmentClock = (function () {
       ['seeking','emptied','encrypted','ended','ratechange'].forEach(function(ev){video.addEventListener(ev,s.interrupt);});
       video.addEventListener('pause',s.onPause);video.addEventListener('waiting',s.onPause);video.addEventListener('playing',s.onPlay);
       s.deadline=Infinity;s.running=true;s.started=s.lastTick=Date.now();s.mediaStart=s.video.currentTime;
-      label='Перевод включён. Красная — остановить.';post(s,'playbackStarted');draw();
+      label='Gemini подключён. Перевод включён. Красная — остановить.';post(s,'playbackStarted');draw();
     }
     if(s.running){playNext(s);pump(s);}
   }
@@ -449,16 +449,16 @@ var FragmentClock = (function () {
     s.onPlay=function(){
       if(active!==s)return;
       s.waitingMedia=false;
-      if(s.running){label='Перевод включён. Красная — остановить.';playNext(s);pump(s);draw();}
+      if(s.running){label='Gemini подключён. Перевод включён. Красная — остановить.';playNext(s);pump(s);draw();}
     };
-    label='Ожидаем Gemini. В отдельном окне введите ключ и подтвердите отправку.';draw();
+    label='Gemini: подключение через окно озвучки…';draw();
     s.timer=setInterval(function(){tick(s);},200);
   }
   window.addEventListener('message',function(e){
     var s=active,m=e.data;
     if(!s || !m || e.source!==s.peer || e.origin!==pages || m.id!==s.id || !valid(s))return;
     if(m.kind==='stop'){
-      var reasons={return_failed:'Телевизор не подтвердил возврат к ролику. Озвучка остановлена.',manual:'Остановлено пользователем.',network:'Связь с Gemini прервана.',timeout:'Истекло время ожидания.',background:'Окно перевода приостановлено или потеряло связь.',auth:'Google отклонил подключение.'};
+      var reasons={quota:'Google ограничил квоту или частоту запросов.',rate_limit:'Google временно ограничил частоту запросов.',expired:'Google сообщил, что срок действия ключа истёк.',access:'Google не разрешил доступ к Gemini.',return_failed:'Телевизор не подтвердил возврат к ролику. Озвучка остановлена.',manual:'Остановлено пользователем.',network:'Связь с Gemini прервана.',timeout:'Истекло время ожидания.',background:'Окно перевода приостановлено или потеряло связь.',auth:'Google отклонил подключение.'};
       end(reasons[m.reason] || 'Сеанс завершён в окне перевода.',false);return;
     }
     if(m.kind==='beat'){s.lastBeat=Date.now();return;}
@@ -467,7 +467,7 @@ var FragmentClock = (function () {
       s.canSwitch=m.canSwitch===true && languages.indexOf(m.language)>=0;
       s.language=s.target=s.canSwitch?m.language:null;s.revision=0;
       s.lastBeat=Date.now();s.geminiReady=true;s.deadline=Date.now()+60000;
-      label='Gemini готов. Вернитесь в YouTube. Если перевод не начался, нажмите зелёную.';draw();return;
+      label='Gemini подключён. Зелёная — продолжить просмотр.';draw();return;
     }
     if(m.kind==='languageReady'){
       var change=s.outstanding;
@@ -481,7 +481,7 @@ var FragmentClock = (function () {
     }
     if(m.kind==='rotated' && s.rotatingUntil){
       s.rotatingUntil=0;if(s.busy)s.turnDeadline=Date.now()+14000;
-      label='Перевод включён. Красная — остановить.';draw();return;
+      label='Gemini подключён. Перевод включён. Красная — остановить.';draw();return;
     }
     if(m.kind!=='reply' || !s.running || !s.busy || m.seq!==s.busy)return;
     s.busy=0;s.latency=(Date.now()-s.requestAt)/1000;s.totalRtt+=s.latency;s.received++;
@@ -503,7 +503,8 @@ var FragmentClock = (function () {
       else if(e.keyCode===403)end('Остановлено с пульта.');
       else if(e.isTrusted && (active.geminiReady || active.returnRequested)){
         active.manualReturn=true;active.returnRequested=true;active.returnAck=false;
-        tick(active);
+        previousPanelText='';
+        tick(active);draw();
       }
     }
     else if(e.keyCode===404)start();
