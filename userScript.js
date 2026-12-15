@@ -68,7 +68,7 @@ var FragmentClock = (function () {
     var sampleTable = nested(v, one(nested(v, one(media, 'minf')), 'stbl'));
     var stsd = one(sampleTable, 'stsd'); requireBytes(stsd, 8);
     var entries = children(v, stsd.start + 8, stsd.end);
-    if (word(v, stsd, 4) !== 1 || entries.length !== 1 || entries[0].type !== 'mp4a') throw Error('Clear mp4a track required');
+    if (word(v, stsd, 4) !== 1 || entries.length !== 1 || entries[0].type !== 'mp4a') throw Error('нужен открытый AAC, а в ролике '+(entries[0]?entries[0].type:'нет дорожки'));
     var id = timingField(v, one(track, 'tkhd')), scale = timingField(v, one(media, 'mdhd'));
     var trex = one(nested(v, one(movie, 'mvex')), 'trex');
     if (!id || !scale || word(v, trex, 4) !== id) throw Error('Invalid track clock');
@@ -167,6 +167,7 @@ var FragmentClock = (function () {
       var b=active.video.buffered,ahead=0;
       for(var i=0;i<b.length;i++)if(b.start(i)<=active.video.currentTime && b.end(i)>=active.video.currentTime)ahead=b.end(i)-active.video.currentTime;
       text='Ожидаем новые AAC-фрагменты. В буфере ролика '+Math.ceil(ahead)+' с. Красная — стоп.';
+      if(lastAudioType && !/^audio\/mp4/i.test(lastAudioType))text='Звук этого ролика в формате '+lastAudioType+', он пока не поддерживается. Красная — стоп.';
     }
     if(active && active.canSwitch)text=active.switching?'Меняем язык: '+names[active.target]+'…':text+' Жёлтая — язык: '+names[active.language]+'.';
     var message=text+(!active && lastStats?' '+lastStats:'');
@@ -297,66 +298,112 @@ var FragmentClock = (function () {
   }
 
   // Copy only selected, clear media after the viewer explicitly arms this module.
-  function attachBuffer(buffer, media) {
-    var record={media:media, init:null,clock:null,pending:null}; tracks.set(buffer,record);
-    buffer.addEventListener('update',function(){
-      var item=record.pending;record.pending=null;if(!item)return;
-      try{
-        if(item.type==='moov'){
-          var clock=new FragmentClock();clock.init(item.bytes);
-          if(active && active.running && active.track===record && record.init && (record.init.length!==item.bytes.length ||
-            record.init.some(function(byte,i){return byte!==item.bytes[i];})))end('Инициализация дорожки изменилась.');
-          record.init=item.bytes;record.clock=clock;return;
-        }
-        var s=item.session;
-        if(active!==s || !valid(s) || !s.running || item.epoch!==s.epoch)return;
-        if(!record.clock || !record.init || s.track && s.track!==record){if(active.running)end('Смена AAC-дорожки.');return;}
-        s.track=record;
-        var t=record.clock.inspect(item.bytes);
-        if(t.kind==='duplicate'){s.duplicates++;return;}
-        if(t.kind==='overlap'){s.skipped++;return;}
-        if(t.kind==='gap')s.gaps++;
-        var start=t.startSec, finish=t.endSec;
-        if(finish<=s.video.currentTime-0.75){s.skipped++;return;}
-        while(s.pending.length && s.pending[0].end<s.video.currentTime-0.75)discardHead(s);
-        if(s.pending.length>=12 || s.bytes+item.bytes.length>6*1024*1024){s.skipped++;s.droppedSeconds+=Math.max(0,finish-Math.max(start,s.mediaStart));return;}
-        s.pending.push({start:start,end:finish,record:record,bytes:item.bytes});
-        s.bytes+=item.bytes.length; pump(s);
-      }catch(e){
-        record.init=record.clock=null;
-        if(active && active.running && (active.track===record || mediaURLs.get(media)===active.source))end('Неподдерживаемый AAC-фрагмент.');
-      }
-    });
-    function failed(){record.pending=null;if(active && active.running && active.track===record)end('MSE прервал фрагмент.');}
-    buffer.addEventListener('abort',failed);buffer.addEventListener('error',failed);
+  /*ACC-BEGIN*/
+  // The player may append an init segment and media in one call, several fragments at once,
+  // or one fragment split over several calls. Rebuild whole top-level boxes before parsing.
+  function joinBytes(x,y){
+    if(!x || !x.length)return y;
+    var out=new Uint8Array(x.length+y.length);out.set(x,0);out.set(y,x.length);return out;
   }
-  function classify(bytes) {
-    var v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
-    for(var offset=0;offset+8<=bytes.length;){
-      var len=v.getUint32(offset),tag=v.getUint32(offset+4);
-      if(tag===0x6d6f6f76)return 'moov';
-      if(tag===0x6d6f6f66)return 'moof';
-      if(len<8 || len>bytes.length-offset)break;
-      offset+=len;
+  function feedBytes(record,bytes,onInit,onFragment){
+    var acc=joinBytes(record.acc,bytes);record.acc=null;
+    if(acc.length>8*1024*1024){record.moof=record.ftyp=null;return;}
+    var v=new DataView(acc.buffer,acc.byteOffset,acc.byteLength),pos=0;
+    while(acc.length-pos>=8){
+      var size=v.getUint32(pos),head=8,type=String.fromCharCode(acc[pos+4],acc[pos+5],acc[pos+6],acc[pos+7]);
+      if(size===1){
+        if(acc.length-pos<16)break;
+        size=v.getUint32(pos+8)*4294967296+v.getUint32(pos+12);head=16;
+      }
+      if(!/^[A-Za-z0-9 ]{4}$/.test(type) || size<head || size>16*1024*1024){
+        // Not at a box boundary: drop this data and wait for the next clean append.
+        record.moof=record.ftyp=null;return;
+      }
+      if(acc.length-pos<size)break;
+      var box=acc.subarray(pos,pos+size);
+      if(type==='ftyp')record.ftyp=box.slice();
+      else if(type==='moov'){onInit(joinBytes(record.ftyp,box.slice()));record.ftyp=null;record.moof=null;}
+      else if(type==='moof')record.moof=box.slice();
+      else if(type==='mdat'){
+        if(record.moof){var frag=joinBytes(record.moof,box);record.moof=null;onFragment(frag);}
+      }
+      pos+=size;
     }
+    if(pos<acc.length)record.acc=acc.slice(pos);
+  }
+  /*ACC-END*/
+  var lastAudioType='';
+  function attachBuffer(buffer, media) {
+    var record={media:media, init:null,clock:null,queue:[],acc:null,moof:null,ftyp:null,bad:0,initError:''}; tracks.set(buffer,record);
+    function setInit(bytes){
+      try{
+        var clock=new FragmentClock();clock.init(bytes);
+        if(active && active.running && active.track===record && record.init && (record.init.length!==bytes.length ||
+          record.init.some(function(byte,i){return byte!==bytes[i];})))end('Инициализация дорожки изменилась.');
+        record.init=bytes;record.clock=clock;record.initError='';record.bad=0;
+      }catch(e){
+        record.init=record.clock=null;record.initError=String(e && e.message || e);
+        if(active && active.running && mediaURLs.get(media)===active.source)end('Звуковая дорожка не подходит: '+record.initError+'.');
+      }
+    }
+    function fragment(bytes,item){
+      var s=active;
+      if(!s || !s.running || item.epoch!==s.epoch || mediaURLs.get(media)!==s.source || !valid(s))return;
+      if(!item.scale){end('Неподдерживаемая шкала MSE.');return;}
+      if(!record.clock || !record.init){
+        end(record.initError?'Звуковая дорожка не подходит: '+record.initError+'.':'Пропущена инициализация AAC. Перезапустите ролик.');return;
+      }
+      if(s.track && s.track!==record){end('Смена AAC-дорожки.');return;}
+      s.track=record;
+      var t;
+      try{t=record.clock.inspect(bytes);}
+      catch(e){
+        // One odd fragment must not end the session; a run of them means an unsupported stream.
+        s.skipped++;
+        if(++record.bad>=8)end('Неподдерживаемый AAC-фрагмент: '+String(e && e.message || e)+'.');
+        return;
+      }
+      record.bad=0;
+      if(t.kind==='duplicate'){s.duplicates++;return;}
+      if(t.kind==='overlap'){s.skipped++;return;}
+      if(t.kind==='gap')s.gaps++;
+      var start=t.startSec, finish=t.endSec;
+      if(finish<=s.video.currentTime-0.75){s.skipped++;return;}
+      while(s.pending.length && s.pending[0].end<s.video.currentTime-0.75)discardHead(s);
+      if(s.pending.length>=12 || s.bytes+bytes.length>6*1024*1024){s.skipped++;s.droppedSeconds+=Math.max(0,finish-Math.max(start,s.mediaStart));return;}
+      s.pending.push({start:start,end:finish,record:record,bytes:bytes});
+      s.bytes+=bytes.length; pump(s);
+    }
+    buffer.addEventListener('update',function(){
+      var items=record.queue;record.queue=[];
+      items.forEach(function(item){
+        try{feedBytes(record,item.bytes,setInit,function(bytes){fragment(bytes,item);});}
+        catch(e){record.acc=record.moof=record.ftyp=null;}
+      });
+    });
+    function failed(){
+      record.queue=[];record.acc=record.moof=record.ftyp=null;
+      if(active && active.running && active.track===record)end('MSE прервал фрагмент.');
+    }
+    buffer.addEventListener('abort',failed);buffer.addEventListener('error',failed);
   }
   try{
     var createURL=URL.createObjectURL, add=MediaSource.prototype.addSourceBuffer, append=SourceBuffer.prototype.appendBuffer;
     URL.createObjectURL=function(obj){var url=createURL.apply(this,arguments);if(obj instanceof MediaSource)mediaURLs.set(obj,url);return url;};
-    MediaSource.prototype.addSourceBuffer=function(type){var sb=add.apply(this,arguments);if(/^audio\/mp4/i.test(type))attachBuffer(sb,this);return sb;};
+    MediaSource.prototype.addSourceBuffer=function(type){
+      var sb=add.apply(this,arguments);
+      if(/^audio\//i.test(type))lastAudioType=String(type).slice(0,60);
+      if(/^audio\/mp4/i.test(type))attachBuffer(sb,this);
+      return sb;
+    };
     SourceBuffer.prototype.appendBuffer=function(input){
       var result=append.apply(this,arguments);
       try{
         var rec=tracks.get(this);if(!rec)return result;
         var view=ArrayBuffer.isView(input)?new Uint8Array(input.buffer,input.byteOffset,input.byteLength):new Uint8Array(input);
-        var type=classify(view);
-        if(type==='moov' && view.length<=262144)rec.pending={type:type,bytes:view.slice()};
-        else if(type==='moof' && active && active.running && mediaURLs.get(rec.media)===active.source){
-          if(view.length>2097152 || this.mode!=='segments' || this.timestampOffset!==0 ||
-              this.appendWindowStart!==0 || this.appendWindowEnd!==Infinity){if(active.running)end('Неподдерживаемая шкала MSE.');return result;}
-          if(!rec.init){if(active.running)end('Пропущена инициализация AAC. Перезапустите ролик.');return result;}
-          rec.pending={type:type,bytes:view.slice(),session:active,epoch:active.epoch};
-        }
+        if(!view.length || view.length>4*1024*1024 || rec.queue.length>=16){rec.acc=rec.moof=rec.ftyp=null;return result;}
+        rec.queue.push({bytes:view.slice(),epoch:active?active.epoch:-1,
+          scale:this.mode==='segments' && this.timestampOffset===0 && this.appendWindowStart===0 && this.appendWindowEnd===Infinity});
       }catch(e){if(active && active.running)end('Ошибка чтения MSE.');}
       return result;
     };
