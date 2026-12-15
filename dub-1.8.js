@@ -121,7 +121,7 @@ var FragmentClock = (function () {
 
   return AacFragmentClock;
 })();
-  var pages = 'https://sunic007.github.io', channel = pages + '/yt-dub-test/embed-v2.html';
+  var pages = 'https://sunic007.github.io', channel = pages + '/yt-dub-test/embed-v3.html';
   var mediaURLs = new WeakMap(), tracks = new WeakMap(), protectedSources=new WeakMap();
   document.addEventListener('encrypted',function(e){protectedSources.set(e.target,e.target.currentSrc);},true);
   var active = null, audioContext = null;
@@ -155,8 +155,38 @@ var FragmentClock = (function () {
     },500);
     draw();
   }
+  // Usage estimate. Google bills Live audio at 25 tokens per second; the prices are the published
+  // paid-tier rates of the Live Translate models (USD per 1M audio tokens). On the free tier the
+  // same tokens count against the project's limits instead of money.
+  var TOKENS_PER_SECOND=25, PRICE_IN=3.5, PRICE_OUT=21;
+  function minutesText(sec){return sec<90?Math.round(sec)+' с':(sec/60).toFixed(sec<600?1:0)+' мин';}
+  function usageText(inSec,outSec){
+    var tokens=Math.round((inSec+outSec)*TOKENS_PER_SECOND);
+    var cost=(inSec*PRICE_IN+outSec*PRICE_OUT)*TOKENS_PER_SECOND/1e6;
+    return 'отправлено '+minutesText(inSec)+' звука, получено '+minutesText(outSec)+' перевода, ≈'+
+      (tokens<10000?tokens:Math.round(tokens/1000)+' тыс.')+' токенов, ≈$'+cost.toFixed(cost<1?3:2)+' по платному тарифу';
+  }
+  function today(){var d=new Date();return d.getFullYear()+'-'+(d.getMonth()+1)+'-'+d.getDate();}
+  function dayTotals(){
+    try{var t=JSON.parse(localStorage.getItem('ytDubUsage'));if(t && t.day===today() && t.inSec>=0 && t.outSec>=0)return t;}catch(e){}
+    return {day:today(),inSec:0,outSec:0};
+  }
+  function saveUsage(s){
+    // add what this session used since the last save to today's total
+    var t=dayTotals();
+    t.inSec+=s.sentSeconds-s.savedIn;t.outSec+=s.voiceSeconds-s.savedOut;
+    s.savedIn=s.sentSeconds;s.savedOut=s.voiceSeconds;
+    try{localStorage.setItem('ytDubUsage',JSON.stringify(t));}catch(e){}
+    return t;
+  }
+  function noteUsage(s){
+    var t=saveUsage(s);
+    s.usageNote=' Расход за сеанс: '+usageText(s.sentSeconds,s.voiceSeconds)+'. Сегодня: '+usageText(t.inSec,t.outSec)+'.';
+  }
   function stats(s) {
-    return s.voiceSeconds>=1 ? 'Озвучено: '+Math.round(s.voiceSeconds)+' с перевода.' : '';
+    if(!(s.sentSeconds>=1))return '';
+    var t=saveUsage(s);
+    return 'За сеанс: '+usageText(s.sentSeconds,s.voiceSeconds)+'. Сегодня: '+usageText(t.inSec,t.outSec)+'.';
   }
   function draw() {
     panel.style.display=active && active.frameVisible?'none':'';
@@ -169,7 +199,7 @@ var FragmentClock = (function () {
       text='Ожидаем новые AAC-фрагменты. В буфере ролика '+Math.ceil(ahead)+' с. Красная — стоп.';
       if(lastAudioType && !/^audio\/mp4/i.test(lastAudioType))text='Звук этого ролика в формате '+lastAudioType+', он пока не поддерживается. Красная — стоп.';
     }
-    if(active && active.canSwitch)text=active.switching?'Меняем язык: '+names[active.target]+'…':text+' Жёлтая — язык: '+names[active.language]+'. Синяя — оригинал: '+duckModes[duckMode].name+'.';
+    if(active && active.canSwitch)text=active.switching?'Меняем язык: '+names[active.target]+'…':text+' Жёлтая — язык: '+names[active.language]+'. Синяя — оригинал: '+duckModes[duckMode].name+'. Зелёная — расход.'+(active.usageNote||'');
     var message=text+(!active && lastStats?' '+lastStats:'');
     var transient=!active || Boolean(!active.switching && active.running && active.sent && !active.video.paused && !active.rotatingUntil);
     if(message===previousPanelText && transient===previousTransient)return;
@@ -265,7 +295,7 @@ var FragmentClock = (function () {
       if(current)return null;
       current=v;
     }
-    if(!current || current.mediaKeys || protectedSources.get(current)===current.currentSrc || current.seeking || current.playbackRate!==1 || !Number.isFinite(current.currentTime))return null;
+    if(!current || current.mediaKeys || protectedSources.get(current)===current.currentSrc || current.seeking || current.playbackRate<0.5 || current.playbackRate>2 || !Number.isFinite(current.currentTime))return null;
     var id=watchId(current);
     if(!id || s.previousSource===current.currentSrc && s.previousId!==id)return null;
     return {video:current,id:id,src:current.currentSrc,lang:selectedLanguage(current)};
@@ -288,12 +318,9 @@ var FragmentClock = (function () {
     else if(!s.lastBeat && now-s.created>15000)end('Встроенное окно озвучки не ответило.');
     else if(s.trackDeadline && now>=s.trackDeadline)end('Смена ролика не подтверждена.');
     else if(now>=s.deadline)end('Время ввода ключа истекло.');
-    else if(s.geminiReady && now-s.lastBeat>6500)end('Окно перевода приостановлено или потеряло связь.');
-    else if(s.running && (s.video.playbackRate!==1 || s.video.seeking))end('Перемотка или изменение скорости.');
-    else if(s.running && (!Number.isFinite(s.video.currentTime) || now < s.lastTick || now-s.lastTick>6500))end('Прерван ход часов воспроизведения.');
+    else if(s.geminiReady && now-s.lastBeat>15000)end('Окно перевода приостановлено или потеряло связь.');
     else if(s.switchDeadline && now>=s.switchDeadline)end('Смена языка не подтверждена.');
     else if(!s.switching && s.rotatingUntil && now>=s.rotatingUntil)end('Не удалось возобновить соединение.');
-    else if(s.busy && !s.rotatingUntil && now>=s.turnDeadline)end('Gemini не ответил вовремя.');
     return active===s;
   }
 
@@ -335,7 +362,7 @@ var FragmentClock = (function () {
   var lastAudioType='', records=[];
   function attachBuffer(buffer, media) {
     var record={media:media, init:null,clock:null,queue:[],acc:null,moof:null,ftyp:null,bad:0,initError:'',ring:[],ringBytes:0}; tracks.set(buffer,record);
-    records.push(record);if(records.length>6)records.shift();
+    records.push(record);if(records.length>4)records.shift();
     function setInit(bytes){
       try{
         var clock=new FragmentClock();clock.init(bytes);
@@ -348,18 +375,16 @@ var FragmentClock = (function () {
       }
     }
     function fragment(bytes,item){
-      var s=active;
-      if(!s || !s.authorized)return;                       // only after the viewer has armed the session
-      var mine=mediaURLs.get(media)===s.source;
+      var s=active, mine=!!s && mediaURLs.get(media)===s.source;
       if(!record.clock || !record.init){
-        if(s.running && mine && valid(s))end(record.initError?'Звуковая дорожка не подходит: '+record.initError+'.':'Пропущена инициализация AAC. Перезапустите ролик.');
+        if(s && s.running && mine && valid(s))end(record.initError?'Звуковая дорожка не подходит: '+record.initError+'.':'Пропущена инициализация AAC. Перезапустите ролик.');
         return;
       }
       var t;
       try{t=record.clock.inspect(bytes);}
       catch(e){
         // One odd fragment must not end the session; a run of them means an unsupported stream.
-        if(++record.bad>=8 && s.running && mine && valid(s))end('Неподдерживаемый AAC-фрагмент: '+String(e && e.message || e)+'.');
+        if(++record.bad>=8 && s && s.running && mine && valid(s))end('Неподдерживаемый AAC-фрагмент: '+String(e && e.message || e)+'.');
         return;
       }
       record.bad=0;
@@ -368,8 +393,8 @@ var FragmentClock = (function () {
       if(jumped){record.ring=[];record.ringBytes=0;}
       var entry={start:t.startSec,end:t.endSec,record:record,bytes:bytes,scale:item.scale};
       record.ring.push(entry);record.ringBytes+=bytes.length;
-      while(record.ring.length>48 || record.ringBytes>5*1024*1024)record.ringBytes-=record.ring.shift().bytes.length;
-      if(!s.running || !mine || !valid(s))return;
+      while(record.ring.length>40 || record.ringBytes>3*1024*1024)record.ringBytes-=record.ring.shift().bytes.length;
+      if(!s || !s.running || !mine || !valid(s))return;
       if(!item.scale){end('Неподдерживаемая шкала MSE.');return;}
       if(s.track && s.track!==record){end('Смена AAC-дорожки.');return;}
       s.track=record;
@@ -518,6 +543,7 @@ var FragmentClock = (function () {
     try{localStorage.setItem('ytDubOriginal',String(duckMode));}catch(e){}
     var ducked=!!s.duck,timer=s.duckTimer;
     if(ducked){s.duckTimer=0;restoreVolume(s);duck(s);s.duckTimer=timer;}
+    if(s.running)noteUsage(s);
     previousPanelText='';draw();
   }
   // Translated speech goes through a gain stage with a limiter so it stays above the original.
@@ -542,13 +568,16 @@ var FragmentClock = (function () {
     if(!s.running || s.switching || s.video.paused || s.waitingMedia || audioContext.state!=='running')return;
     var pcm=new Int16Array(buffer);if(!pcm.length)return;
     var nowAudio=audioContext.currentTime;
-    if(s.voiceEnd-nowAudio>12){releaseAudio(s);}                 // translation fell far behind: resync
+    var backlog=s.voiceEnd-nowAudio;
+    if(backlog>15){releaseAudio(s);backlog=0;}                    // far behind: resync
+    var speed=backlog>6?1.2:backlog>3?1.1:1;
     try{
       var ab=audioContext.createBuffer(1,pcm.length,24000),out=ab.getChannelData(0);
       for(var i=0;i<pcm.length;i++)out[i]=pcm[i]/32768;
       var node=audioContext.createBufferSource();node.buffer=ab;node.connect(voiceOutput());
       var at=Math.max(nowAudio+0.08,s.voiceEnd||0);
-      node.start(at);s.voiceEnd=at+ab.duration;s.voiceSeconds+=ab.duration;
+      node.playbackRate.value=speed;
+      node.start(at);s.voiceEnd=at+ab.duration/speed;s.voiceSeconds+=ab.duration;
       s.voices.push(node);
       node.onended=function(){var k=s.voices.indexOf(node);if(k>=0)s.voices.splice(k,1);try{node.disconnect();}catch(e){}};
       duck(s);
@@ -587,12 +616,15 @@ var FragmentClock = (function () {
       if(s.sourceLanguage && s.sourceLanguage===s.language){label='Ролик уже звучит на выбранном языке.';draw();return;}
       var video=s.video;
       if(video.paused)return;
-      ['seeking','emptied','encrypted','ended','ratechange'].forEach(function(ev){video.addEventListener(ev,s.interrupt);});
+      ['seeking','emptied','encrypted','ended'].forEach(function(ev){video.addEventListener(ev,s.interrupt);});
       video.addEventListener('pause',s.onPause);video.addEventListener('waiting',s.onPause);video.addEventListener('playing',s.onPlay);
       s.deadline=Infinity;s.running=true;s.started=s.lastTick=Date.now();s.mediaStart=s.video.currentTime;s.streamPos=null;adopt(s);if(active!==s)return;
       label='Gemini подключён. Перевод включён. Красная — остановить.';post(s,'playbackStarted');draw();
     }
-    if(s.running){playNext(s);pump(s);}
+    if(s.running){
+      playNext(s);pump(s);
+      if(active===s && Date.now()-s.usageSavedAt>30000){s.usageSavedAt=Date.now();saveUsage(s);}
+    }
   }
   function start(){
     var id=Array.from(crypto.getRandomValues(new Uint8Array(16)),function(x){return ('0'+x.toString(16)).slice(-2);}).join('');
@@ -609,10 +641,10 @@ var FragmentClock = (function () {
       peer=frame.contentWindow;
     }catch(e){}
     if(!peer || !frame){label='Встроенное окно озвучки недоступно.';draw();return;}
-    var s={id:id,peer:peer,frame:frame,frameVisible:true,previousFocus:previousFocus,created:Date.now(),epoch:0,watchId:'',source:'',video:null,running:false,deadline:Date.now()+180000,
+    var s={id:id,peer:peer,frame:frame,frameVisible:true,previousFocus:previousFocus,created:Date.now(),epoch:0,watchId:'',source:'',video:null,running:false,deadline:Date.now()+600000,
       lastBeat:0,beatAt:0,pending:[],bytes:0,sent:0,sentSeconds:0,played:0,skipped:0,gaps:0,duplicates:0,latency:0,lag:0,maxLag:0,droppedSeconds:0,
       busy:0,decoding:false,node:null,track:null,mediaStart:0,decoded:null,replies:[],
-      voice:null,duck:null,duckTimer:0,voices:[],voiceEnd:0,voiceSeconds:0,streamPos:null,rotatingUntil:0,totalRtt:0,received:0,silent:0,waitingMedia:false};
+      voice:null,duck:null,duckTimer:0,voices:[],voiceEnd:0,voiceSeconds:0,streamPos:null,savedIn:0,savedOut:0,usageNote:'',usageSavedAt:0,rotatingUntil:0,totalRtt:0,received:0,silent:0,waitingMedia:false};
     active=s;
     s.interrupt=function(){if(active===s && s.video)resetTrack(s,null);};
     s.onPause=function(){
@@ -635,7 +667,8 @@ var FragmentClock = (function () {
     if(!s || !m || e.source!==s.peer || e.origin!==pages || m.id!==s.id)return;
     if(m.kind==='stop'){
       var reasons={quota:'Google ограничил квоту или частоту запросов.',rate_limit:'Google временно ограничил частоту запросов.',expired:'Google сообщил, что срок действия ключа истёк.',access:'Google не разрешил доступ к Gemini.',return_failed:'Телевизор не подтвердил возврат к ролику. Озвучка остановлена.',manual:'Остановлено пользователем.',network:'Связь с Gemini прервана.',timeout:'Истекло время ожидания.',background:'Окно перевода приостановлено или потеряло связь.',auth:'Google отклонил подключение.'};
-      end(reasons[m.reason] || 'Сеанс завершён в окне перевода.',false);return;
+      var said=typeof m.text==='string' && (m.reason==='network' || !reasons[m.reason]) ? m.text.slice(0,220) : '';
+      end(said || reasons[m.reason] || 'Сеанс завершён в окне перевода.',false);return;
     }
     if(!valid(s))return;
     if(m.kind==='beat'){s.lastBeat=Date.now();return;}
@@ -682,6 +715,7 @@ var FragmentClock = (function () {
       else if(e.keyCode===403)end('Остановлено с пульта.');
       else if(e.isTrusted && (active.geminiReady || active.returnRequested)){
         active.manualReturn=true;active.returnRequested=true;active.returnAck=false;
+        if(active.running)noteUsage(active);
         previousPanelText='';
         tick(active);draw();
       }
