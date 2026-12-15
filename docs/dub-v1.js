@@ -250,7 +250,7 @@
     }
   }
   back.onclick = requestReturn;
-  document.addEventListener('keydown', function (e) {
+  window.addEventListener('keydown', function (e) {
     if (e.isComposing || e.keyCode === 229) return;
     const codes = {13:'Enter', 27:'Back', 37:'Left', 38:'Up', 39:'Right', 40:'Down',
       461:'Back', 10009:'Back', 65376:'Done', 65385:'Done'};
