@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'self'; style-src 'unsafe-inline'; connect-src wss://generativelanguage.googleapis.com">
+<title>Озвучка YouTube</title>
+<style>
+html{background:#11231f;color:#f6f7ed;font:clamp(22px,2.7vw,36px)/1.32 system-ui,sans-serif}
+body{max-width:40em;margin:3vh auto;padding:0 4vw}
+h1{font-size:1.65em;margin:.2em 0}p{margin:.35em 0 .55em}
+.controls{display:grid;grid-template-columns:max-content minmax(12em,1fr);gap:.55em .75em;align-items:center}
+label{font-weight:600}
+select,input,button{box-sizing:border-box;font:inherit;padding:.32em .55em;border-radius:.2em;border:2px solid #849f91}
+input,select{min-width:0;width:100%;color:#193b30;background:#fafaf3}
+.actions{display:flex;gap:.4em;flex-wrap:wrap;margin:.55em 0}
+button{color:#eff9f4;background:#285344;cursor:pointer}#start{background:#b7e8b0;color:#0b3521}
+button:disabled,select:disabled,input:disabled{opacity:.55}
+:focus{outline:5px solid #ffc559;outline-offset:2px}
+#status{min-height:1.4em;color:#c8f3d6}
+@media(max-width:700px){.controls{display:block}.controls label{display:block;margin-top:.5em}}
+</style>
+<main>
+<h1>Озвучка YouTube</h1>
+<p>«Начать» отправляет речь из вашего ролика в Google в течение минуты. Перевод прозвучит в YouTube.</p>
+<div class="controls">
+<label for="language">Язык перевода</label>
+<select id="language" disabled><option value="ru">Русский</option><option value="en">Английский</option><option value="uz">Узбекский</option></select>
+<label for="key">Тестовый ключ Gemini</label>
+<input id="key" type="password" autocomplete="off" spellcheck="false" disabled>
+</div>
+<div class="actions">
+<button id="start" disabled>Начать</button>
+<button id="back" disabled>Вернуться к ролику</button>
+<button id="stop" disabled>Остановить</button>
+</div>
+<p id="status" role="status">Ожидаем связь с окном YouTube.</p>
+<p>↑ ↓ — выбор действия, ← → — язык, OK — подтвердить. Назад — остановить. После проверки отзовите тестовый ключ.</p>
+</main>
+<script src="minute-v1.js"></script>
+</html>
