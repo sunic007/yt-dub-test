@@ -109,6 +109,8 @@
   }
   document.addEventListener('focusin', formHint);
   const heartbeatLimit = 8000;
+  // The session launcher waits up to 60 s for foreground confirmation after ready.
+  const returnLimit = 45000;
   const registeredAt = Date.now();
   let lastBeat = 0, turnDeadline = 0, lastSeq = -1, startedAt = 0;
   let apiKey = '', resumeHandle = '', rotationPending = false, pendingClip = null;
@@ -173,17 +175,19 @@
   function valid() {
     if (state === 'stopped') return false;
     const now = Date.now();
-    if (waitingForFocus && !peer.closed && startedAt && lastBeat && now - lastBeat >= heartbeatLimit) returnFailed();
+    if (!multiVideo && waitingForFocus && !peer.closed && startedAt && lastBeat && now - lastBeat >= heartbeatLimit) returnFailed();
     else if (peer.closed || (startedAt && lastBeat && now - lastBeat >= heartbeatLimit)) finish('Связь с YouTube потеряна.', 'background');
+    else if (multiVideo && waitingForFocus && now - returnRequestedAt >= returnLimit) returnFailed();
     else if (now < registeredAt || now < lastBeat || now < startedAt) finish('Часы телевизора изменились. Перевод остановлен.', 'limit');
     else if ((turnDeadline && now >= turnDeadline) || (!startedAt && now - registeredAt >= 180000)) finish('Время ожидания истекло.', 'timeout');
     return state !== 'stopped';
   }
   function heartbeat() {
     if (!valid()) return;
-    if (waitingForFocus && returnRequestedAt && (Date.now() - returnRequestedAt) >= 10000) {
-      returnFailed();
-      return;
+    if (waitingForFocus && returnRequestedAt) {
+      const elapsed = Date.now() - returnRequestedAt;
+      if (!multiVideo && elapsed >= 10000) { returnFailed(); return; }
+      if (multiVideo && elapsed >= 2000) showReturnHelp();
     }
     try { post('beat'); } catch (e) { finish('Связь с YouTube потеряна.', 'background'); }
   }
@@ -319,8 +323,11 @@
             if (clip) processClip(clip);
           } else if (!initialReady) {
             initialReady = true;
-            status.textContent = waitingForFocus ? 'Переключаемся на ролик…' : 'Ролик открыт в YouTube.';
-            back.hidden = waitingForFocus; back.disabled = false; post('ready', {language:selectedLanguage(),canSwitch:true,multiVideo:multiVideo});
+            if (multiVideo) {
+              if (!waitingForFocus) status.textContent = 'Автоперевод включён. Откройте ролик в YouTube.';
+              else if (Date.now() - returnRequestedAt >= 2000) showReturnHelp();
+            } else status.textContent = waitingForFocus ? 'Переключаемся на ролик…' : 'Ролик открыт в YouTube.';
+            back.hidden = waitingForFocus && !multiVideo; back.disabled = false; post('ready', {language:selectedLanguage(),canSwitch:true,multiVideo:multiVideo});
           }
           announceTrack();
         }
@@ -364,7 +371,7 @@
     if (m.kind === 'setLanguage') { changeLanguage(m); return; }
     if (m.kind === 'returnedFocus' && waitingForFocus) {
       returnRequestedAt = 0; waitingForFocus = false; back.hidden = false;
-      status.textContent = m.home ? 'Автоперевод включён. Откройте ролик в YouTube.' : m.paused ? 'Ролик на паузе. Нажмите воспроизведение в YouTube.' : 'Ролик открыт в YouTube.';
+      status.textContent = !initialReady ? 'YouTube открыт. Подключаем Gemini…' : m.home ? 'Автоперевод включён. Откройте ролик в YouTube.' : m.paused ? 'Ролик на паузе. Нажмите воспроизведение в YouTube.' : 'Ролик открыт в YouTube.';
       return;
     }
     if (m.kind === 'playbackStarted') {
@@ -443,8 +450,13 @@
   }
   start.onclick = begin;
   stop.onclick = () => finish('Озвучка завершена.', 'manual');
+  function showReturnHelp() {
+    const help = 'Если вы ещё здесь, выберите «Вернуться в YouTube». Если YouTube уже открыт, нажмите зелёную кнопку там.';
+    if (status.textContent !== help) status.textContent = help;
+  }
   function returnFailed() {
-    finish('Телевизор не подтвердил возврат к ролику. Озвучка остановлена.', 'return_failed');
+    finish('Телевизор не подтвердил возврат в YouTube. Озвучка остановлена.', 'return_failed');
+    if (multiVideo) return;
     back.textContent = 'Закрыть окно';
     window.close();
   }
@@ -456,6 +468,19 @@
       return;
     }
     if (!valid()) return;
+    if (multiVideo) {
+      // Retry focus only in a remote/click handler. Keep one deadline and one
+      // request until the launcher confirms the handoff, even if focus() is ignored.
+      if (!waitingForFocus) {
+        returnRequestedAt = Date.now(); waitingForFocus = true;
+        back.textContent = 'Вернуться в YouTube';
+        back.hidden = false; back.disabled = false; back.focus();
+        status.textContent = 'Переключаемся в YouTube…';
+        try { post('returnRequested'); } catch (e) { finish('Связь с YouTube потеряна.', 'background'); return; }
+      }
+      try { peer.focus(); } catch (e) { showReturnHelp(); }
+      return;
+    }
     if (waitingForFocus) return;
     returnRequestedAt = Date.now(); waitingForFocus = true;
     back.hidden = true;
@@ -471,6 +496,12 @@
   back.onclick = requestReturn;
   window.addEventListener('keydown', function (e) {
     if (e.isComposing || e.keyCode === 229) return;
+    if (multiVideo && startedAt && state !== 'stopped' &&
+        ((e.keyCode || e.which) === 403 || e.key === 'ColorF0Red' || e.code === 'ColorF0Red')) {
+      e.preventDefault();
+      if (!e.repeat) stop.click();
+      return;
+    }
     const codes = {13:'Enter', 27:'Back', 37:'Left', 38:'Up', 39:'Right', 40:'Down',
       461:'Back', 10009:'Back', 65376:'Done', 65385:'Done'};
     const names = {ArrowUp:'Up', ArrowDown:'Down', ArrowLeft:'Left', ArrowRight:'Right',
@@ -494,7 +525,7 @@
     }
     if (action === 'Back') {
       e.preventDefault();
-      if (!e.repeat) { if (waitingForFocus) returnFailed(); else requestReturn(); }
+      if (!e.repeat) { if (waitingForFocus && !multiVideo) returnFailed(); else requestReturn(); }
       return;
     }
     if (active === language && (action === 'Left' || action === 'Right')) {
