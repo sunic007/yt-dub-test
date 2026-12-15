@@ -1,0 +1,11 @@
+{
+  "name": "yt-dub-gemini-tv-launcher",
+  "version": "0.1.0",
+  "appName": "Gemini · Проверка озвучки",
+  "description": "Перевод готового образца речи на русский",
+  "packageType": "mods",
+  "websiteURL": "https://sunic007.github.io/yt-dub-test/",
+  "main": "userScript.js",
+  "evaluateScriptOnDocumentStart": false,
+  "keys": []
+}

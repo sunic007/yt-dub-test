@@ -1,0 +1,1 @@
+/* The standalone Pages document implements the test. */
