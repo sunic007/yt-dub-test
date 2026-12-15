@@ -1,7 +1,7 @@
 (function () {
   'use strict';
-  if (top !== self || location.origin !== 'https://www.youtube.com' || window.__minuteDubTest) return;
-  window.__minuteDubTest = true;
+  if (top !== self || location.origin !== 'https://www.youtube.com' || window.__fullDubTest) return;
+  window.__fullDubTest = true;
 /* ISO BMFF decode clock for complete, clear, single-track AAC segments. */
 var FragmentClock = (function () {
   'use strict';
@@ -121,7 +121,7 @@ var FragmentClock = (function () {
 
   return AacFragmentClock;
 })();
-  var pages = 'https://sunic007.github.io', channel = pages + '/yt-dub-test/minute-v1.html';
+  var pages = 'https://sunic007.github.io', channel = pages + '/yt-dub-test/dub-v1.html';
   var mediaURLs = new WeakMap(), tracks = new WeakMap();
   var active = null, audioContext = null;
   var panel = document.createElement('div');
@@ -130,14 +130,19 @@ var FragmentClock = (function () {
   var label = 'Включите ролик. Зелёная — открыть настройки перевода.';
   var lastStats = '';
   function stats(s) {
-    return 'Передано '+s.sentSeconds.toFixed(1)+' с · Ответов '+s.played+' · Пропущено '+s.skipped+
-      ' · Макс. отставание '+s.maxLag.toFixed(1)+' с';
+    return 'Передано '+s.sentSeconds.toFixed(1)+' с · Фраз '+s.played+' · Без речи '+s.silent+
+      ' · Пропущено '+s.skipped+' · Разрывы AAC '+s.gaps+' · Среднее ожидание '+(s.received?s.totalRtt/s.received:0).toFixed(1)+' с';
   }
   function draw() {
-    if (document.body && !panel.parentNode) document.body.appendChild(panel);
-    var details = active ? '' : lastStats;
-    var time = active && active.running ? ' Осталось '+Math.max(0,Math.ceil((active.deadline-Date.now())/1000))+' с.' : '';
-    panel.textContent = label+time+(details?'\n'+details:'');
+    if(document.body && !panel.parentNode)document.body.appendChild(panel);
+    var text=label;
+    if(active && active.running && !active.rotatingUntil && !active.video.paused &&
+        !active.sent && Date.now()-active.started>3000){
+      var b=active.video.buffered,ahead=0;
+      for(var i=0;i<b.length;i++)if(b.start(i)<=active.video.currentTime && b.end(i)>=active.video.currentTime)ahead=b.end(i)-active.video.currentTime;
+      text='Ожидаем новые AAC-фрагменты. В буфере ролика '+Math.ceil(ahead)+' с. Красная — стоп.';
+    }
+    panel.textContent=text+(!active && lastStats?'\n'+lastStats:'');
   }
   draw(); document.addEventListener('DOMContentLoaded', draw);
   function post(s, kind, extra, transfer) {
@@ -152,8 +157,13 @@ var FragmentClock = (function () {
     s.video.removeEventListener('encrypted', s.interrupt);
     s.video.removeEventListener('ended', s.interrupt);
     s.video.removeEventListener('ratechange', s.interrupt);
-    s.video.removeEventListener('pause', s.interrupt);
-    if(s.node) {try{s.node.stop();}catch(e){}}
+    s.video.removeEventListener('pause', s.onPause);
+    s.video.removeEventListener('playing', s.onPlay);
+    s.video.removeEventListener('waiting', s.onPause);
+    releaseAudio(s,false);
+    s.decoded=s.voice=null;
+    s.replies=[];
+
     if(notify!==false && s.peer) {try{post(s,'stop');}catch(e){}}
     s.pending=[]; s.busy=0; s.decoding=false;
     lastStats=stats(s);label='Перевод завершён. '+reason+' Зелёная — настройки.';draw();
@@ -171,17 +181,16 @@ var FragmentClock = (function () {
     var currentId=watchId(s.video);
     if((s.watchId && currentId && currentId!==s.watchId) || !s.video.isConnected || s.source!==s.video.currentSrc || s.video.mediaKeys)end('Источник изменился.');
     else if(!s.peer || s.peer.closed)end('Окно Pages закрыто.');
-    else if(now>=s.deadline)end(s.geminiReady?'Минута истекла.':'Время ввода ключа истекло.');
+    else if(now>=s.deadline)end('Время ввода ключа истекло.');
     else if((s.lastBeat || s.running) && now-s.lastBeat>6500)end('Окно перевода приостановлено или потеряло связь.');
-    else if(s.video.playbackRate!==1 || s.running && (s.video.paused || s.video.seeking))end('Пауза, перемотка или изменение скорости.');
+    else if(s.video.playbackRate!==1 || s.video.seeking)end('Перемотка или изменение скорости.');
     else if(s.running && (!Number.isFinite(s.video.currentTime) || now < s.lastTick || now-s.lastTick>6500))end('Прерван ход часов воспроизведения.');
-    else if(s.running && !s.sent && now-s.started>15000)end('Нет новых фрагментов AAC. Возможно, ролик уже загружен в буфер.');
-    else if(s.running && s.video.currentTime>=s.mediaEnd)end('Достигнут предел времени ролика.');
-    else if(s.busy && now-s.requestAt>14000)end('Ответ на фрагмент просрочен.');
+    else if(s.rotatingUntil && now>=s.rotatingUntil)end('Не удалось возобновить соединение.');
+    else if(s.busy && !s.rotatingUntil && now>=s.turnDeadline)end('Gemini не ответил вовремя.');
     return active===s;
   }
 
-  // Observe the normal clear MSE route. Media is retained only during the running minute.
+  // Copy only selected, clear media after the viewer explicitly arms this module.
   function attachBuffer(buffer, media) {
     var record={media:media, init:null,clock:null,pending:null}; tracks.set(buffer,record);
     buffer.addEventListener('update',function(){
@@ -189,11 +198,12 @@ var FragmentClock = (function () {
       try{
         if(item.type==='moov'){
           var clock=new FragmentClock();clock.init(item.bytes);
-          if(active && active.track===record)end('Инициализация дорожки изменилась.');
+          if(active && active.track===record && record.init && (record.init.length!==item.bytes.length ||
+            record.init.some(function(byte,i){return byte!==item.bytes[i];})))end('Инициализация дорожки изменилась.');
           record.init=item.bytes;record.clock=clock;return;
         }
         var s=item.session;
-        if(active!==s || !s.running || !valid(s))return;
+        if(active!==s || !valid(s))return;
         if(!record.clock || !record.init || s.track && s.track!==record){end('Смена AAC-дорожки.');return;}
         s.track=record;
         var t=record.clock.inspect(item.bytes);
@@ -201,8 +211,9 @@ var FragmentClock = (function () {
         if(t.kind==='overlap'){s.skipped++;return;}
         if(t.kind==='gap')s.gaps++;
         var start=t.startSec, finish=t.endSec;
-        if(finish<=s.mediaStart || start>=s.mediaEnd || finish<=s.video.currentTime-0.75){s.skipped++;return;}
-        if(s.pending.length>=12 || s.bytes+item.bytes.length>6*1024*1024){s.skipped++;s.droppedSeconds+=Math.max(0,Math.min(finish,s.mediaEnd)-Math.max(start,s.mediaStart));return;}
+        if(finish<=s.video.currentTime-0.75){s.skipped++;return;}
+        while(s.pending.length && s.pending[0].end<s.video.currentTime-0.75)discardHead(s);
+        if(s.pending.length>=12 || s.bytes+item.bytes.length>6*1024*1024){s.skipped++;s.droppedSeconds+=Math.max(0,finish-Math.max(start,s.mediaStart));return;}
         s.pending.push({start:start,end:finish,record:record,bytes:item.bytes});
         s.bytes+=item.bytes.length; pump(s);
       }catch(e){
@@ -234,7 +245,7 @@ var FragmentClock = (function () {
         var view=ArrayBuffer.isView(input)?new Uint8Array(input.buffer,input.byteOffset,input.byteLength):new Uint8Array(input);
         var type=classify(view);
         if(type==='moov' && view.length<=262144)rec.pending={type:type,bytes:view.slice()};
-        else if(type==='moof' && active && active.running && mediaURLs.get(rec.media)===active.source){
+        else if(type==='moof' && active && mediaURLs.get(rec.media)===active.source){
           if(view.length>2097152 || this.mode!=='segments' || this.timestampOffset!==0 ||
               this.appendWindowStart!==0 || this.appendWindowEnd!==Infinity){end('Неподдерживаемая шкала MSE.');return result;}
           if(!rec.init){end('Пропущена инициализация AAC. Перезапустите ролик.');return result;}
@@ -245,40 +256,102 @@ var FragmentClock = (function () {
     };
   }catch(e){label='Перехват открытого AAC недоступен.';draw();return;}
 
+  function discardHead(s) {
+    var item=s.pending.shift();
+    s.bytes-=item.bytes.length;s.skipped++;
+    s.droppedSeconds+=Math.max(0,item.end-Math.max(item.start,s.mediaStart));
+  }
   function pump(s) {
-    if(!valid(s) || !s.running || s.busy || s.decoding || s.node || s.video.paused)return;
+    if(!valid(s) || !s.running || s.busy || s.decoding || s.rotatingUntil ||
+        s.replies.length>=2 || s.video.paused || s.waitingMedia)return;
     var now=s.video.currentTime;
-    while(s.pending.length && s.pending[0].end <= now-0.75){
-      var late=s.pending.shift();s.bytes-=late.bytes.length;s.skipped++;s.droppedSeconds+=Math.max(0,Math.min(late.end,s.mediaEnd)-Math.max(late.start,s.mediaStart));
+    if(s.decoded){
+      var d=s.decoded;
+      var from=Math.max(d.next,s.mediaStart,now-0.75);
+      if(from>d.next+0.002)s.droppedSeconds+=Math.min(from,d.end)-d.next;
+      // Translate ahead while keeping consecutive turns tied to the source timeline.
+      if(from>d.end-1/16000){s.decoded=null;s.skipped++;return;}
+      if(from>now+3)return;
+      var to=Math.min(from+4,d.end),count=Math.floor((to-from)*16000);
+      if(!count){s.decoded=null;return;}
+      var channels=[],pcm=new Int16Array(count);
+      for(var c=0;c<d.audio.numberOfChannels;c++)channels.push(d.audio.getChannelData(c));
+      for(var i=0;i<count;i++){
+        var pos=Math.min(d.audio.length-1,Math.floor((from-d.start+i/16000)*d.audio.sampleRate)),val=0;
+        for(var j=0;j<channels.length;j++)val+=channels[j][pos];
+        pcm[i]=Math.round(Math.max(-1,Math.min(1,val/channels.length))*32767);
+      }
+      d.next=from+count/16000;if(d.end-d.next<=1/16000)s.decoded=null;
+      s.busy=++s.sent;s.sentSeconds+=count/16000;s.requestAt=Date.now();s.turnDeadline=s.requestAt+14000;
+      s.clipEnd=from+count/16000;s.clipStart=from;
+      try{post(s,'clip',{seq:s.busy,pcm:pcm.buffer},[pcm.buffer]);}catch(e){end('Передача прервана.');}
+      draw();return;
     }
-    if(!s.pending.length || s.pending[0].start>now+1)return;
+    while(s.pending.length && s.pending[0].end<=now-0.75)discardHead(s);
+    if(!s.pending.length || s.pending[0].start>now+3)return;
     var item=s.pending.shift();s.bytes-=item.bytes.length;
     var encoded=new Uint8Array(item.record.init.length+item.bytes.length);
-    encoded.set(item.record.init);encoded.set(item.bytes,item.record.init.length);
-    s.decoding=true;
-    function failed(){if(active===s){s.decoding=false;s.skipped++;draw();}}
+    encoded.set(item.record.init);encoded.set(item.bytes,item.record.init.length);s.decoding=true;
+    function failed(){if(active===s){s.decoding=false;s.skipped++;s.droppedSeconds+=item.end-item.start;draw();}}
     try{
       audioContext.decodeAudioData(encoded.buffer,function(ab){
         if(!valid(s))return;
         s.decoding=false;
-        var from=Math.max(item.start,s.mediaStart,s.video.currentTime-0.75);
-        var upto=Math.min(item.end,s.mediaEnd,from+4,s.mediaStart+60,item.start+ab.duration);
-        var count=Math.min(Math.floor((upto-from)*16000),Math.floor((60-s.sentSeconds)*16000));
-        if(s.video.paused || count<=0){s.skipped++;return;}
-        var channels=[];for(var c=0;c<ab.numberOfChannels;c++)channels.push(ab.getChannelData(c));
-        var pcm=new Int16Array(count);
-        for(var i=0;i<count;i++){
-          var pos=Math.floor((from-item.start+i/16000)*ab.sampleRate),val=0;
-          for(var j=0;j<channels.length;j++)val+=channels[j][pos]||0;
-          pcm[i]=Math.round(Math.min(1,Math.max(-1,val/channels.length))*32767);
-        }
-        var dropped=Math.max(0,Math.min(item.end,s.mediaEnd)-Math.max(item.start,s.mediaStart)-count/16000);
-        if(dropped>0.001){s.skipped++;s.droppedSeconds+=dropped;}
-        s.busy=++s.sent;s.sentSeconds+=count/16000;s.requestAt=Date.now();s.clipEnd=upto;s.clipStart=from;
-        try{post(s,'clip',{seq:s.busy,pcm:pcm.buffer},[pcm.buffer]);}catch(e){end('Передача прервана.');}
-        draw();
+        if(ab.length*ab.numberOfChannels*4>32*1024*1024){failed();return;}
+        s.decoded={audio:ab,start:item.start,next:item.start,end:Math.min(item.end,item.start+ab.duration)};
+        pump(s);
       },failed);
     }catch(e){failed();}
+  }
+  function restoreVolume(s){
+    clearTimeout(s.duckTimer);s.duckTimer=0;
+    if(!s.duck)return;
+    var snapshot=s.duck;s.duck=null;
+    // Preserve manual changes made while translated speech was playing.
+    if(Math.abs(s.video.volume-snapshot.applied)<0.0001){
+      try{s.video.volume=snapshot.original;}catch(e){}
+    }
+  }
+  function duck(s){
+    if(active!==s || !s.node || s.duck || s.video.paused || s.video.muted)return;
+    var original=s.video.volume,applied=original*0.25;
+    try{s.video.volume=applied;s.duck={original:original,applied:applied};}catch(e){}
+  }
+  function releaseAudio(s,resume){
+    var voice=s.voice,node=s.node;
+    if(node){
+      node.onended=null;
+      if(resume && voice){
+        voice.offset+=Math.max(0,audioContext.currentTime-voice.scheduled);
+        if(voice.offset<voice.pcm.byteLength/48000)s.replies.unshift(voice);
+      }
+      try{node.stop();}catch(e){}
+      try{node.disconnect();}catch(e){}
+    }
+    s.voice=s.node=null;restoreVolume(s);
+  }
+  function playNext(s){
+    if(!valid(s) || !s.running || s.node || s.video.paused || s.waitingMedia)return;
+    while(s.replies.length && s.video.currentTime-s.replies[0].end>4){s.replies.shift();s.skipped++;}
+    if(!s.replies.length)return;
+    var v=s.replies.shift(),pcm=new Int16Array(v.pcm);
+    if(audioContext.state!=='running'){s.replies.unshift(v);return;}
+    try{
+      var ab=audioContext.createBuffer(1,pcm.length,24000),out=ab.getChannelData(0);
+      for(var i=0;i<pcm.length;i++)out[i]=pcm[i]/32768;
+      var node=audioContext.createBufferSource();node.buffer=ab;node.connect(audioContext.destination);
+      var mediaNow=s.video.currentTime,wait=Math.max(0,v.start-mediaNow);
+      v.scheduled=audioContext.currentTime+wait;s.node=node;s.voice=v;
+      node.onended=function(){
+        if(active===s && s.node===node){
+          restoreVolume(s);node.disconnect();s.voice=s.node=null;playNext(s);pump(s);
+        }
+      };
+      node.start(v.scheduled,v.offset);
+      if(wait>0.01)s.duckTimer=setTimeout(function(){if(s.node===node)duck(s);},wait*1000);
+      else duck(s);
+      if(!v.offset){s.played++;s.lag=mediaNow+wait-v.start;s.maxLag=Math.max(s.maxLag,s.lag);}
+    }catch(e){end('Не удалось воспроизвести перевод.');}
   }
   function tick(s){
     if(!valid(s))return;
@@ -289,10 +362,10 @@ var FragmentClock = (function () {
     }
     if(!s.running && s.geminiReady && s.returnRequested && document.visibilityState==='visible' && document.hasFocus()){
       if(s.video.paused){label='Включите воспроизведение ролика для перевода.';draw();return;}
-      s.running=true;s.started=s.lastTick=Date.now();s.mediaStart=s.video.currentTime;s.mediaEnd=s.mediaStart+60;
+      s.running=true;s.started=s.lastTick=Date.now();s.mediaStart=s.video.currentTime;
       label='Перевод включён. Красная — остановить.';post(s,'returnedFocus');draw();
     }
-    if(s.running)pump(s);
+    if(s.running){playNext(s);pump(s);}
   }
   function start(){
     var video=document.querySelector('video');
@@ -309,9 +382,22 @@ var FragmentClock = (function () {
     if(!peer || peer.closed){label='Второе окно недоступно.';draw();return;}
     var s={id:id,peer:peer,watchId:watchId(video),source:video.currentSrc,video:video,running:false,deadline:Date.now()+180000,
       lastBeat:0,beatAt:0,pending:[],bytes:0,sent:0,sentSeconds:0,played:0,skipped:0,gaps:0,duplicates:0,latency:0,lag:0,maxLag:0,droppedSeconds:0,
-      busy:0,decoding:false,node:null,track:null};
-    active=s;s.interrupt=function(event){if(!s.running && event.type==='pause')return;if(active===s)end('Пауза, перемотка, смена скорости, конец или смена источника.');};
-    ['seeking','emptied','encrypted','ended','ratechange','pause'].forEach(function(ev){video.addEventListener(ev,s.interrupt);});
+      busy:0,decoding:false,node:null,track:null,mediaStart:video.currentTime,decoded:null,replies:[],
+      voice:null,duck:null,duckTimer:0,rotatingUntil:0,totalRtt:0,received:0,silent:0,waitingMedia:false};
+    active=s;
+    s.interrupt=function(){if(active===s)end('Перемотка, конец или смена источника.');};
+    s.onPause=function(){
+      if(active!==s || !s.running)return;
+      s.waitingMedia=true;releaseAudio(s,true);
+      label='Перевод на паузе. Продолжите воспроизведение ролика.';draw();
+    };
+    s.onPlay=function(){
+      if(active!==s)return;
+      s.waitingMedia=false;
+      if(s.running){label='Перевод включён. Красная — остановить.';playNext(s);pump(s);draw();}
+    };
+    ['seeking','emptied','encrypted','ended','ratechange'].forEach(function(ev){video.addEventListener(ev,s.interrupt);});
+    video.addEventListener('pause',s.onPause);video.addEventListener('waiting',s.onPause);video.addEventListener('playing',s.onPlay);
     label='Ожидаем Gemini. В отдельном окне введите ключ и подтвердите отправку.';draw();
     s.timer=setInterval(function(){tick(s);},200);
   }
@@ -319,32 +405,32 @@ var FragmentClock = (function () {
     var s=active,m=e.data;
     if(!s || !m || e.source!==s.peer || e.origin!==pages || m.id!==s.id || !valid(s))return;
     if(m.kind==='stop'){
-      var reasons={manual:'Остановлено пользователем.',limit:'Минута истекла.',network:'Связь с Gemini прервана.',timeout:'Истекло время ожидания.',background:'Окно перевода приостановлено или потеряло связь.',auth:'Google отклонил подключение.'};
+      var reasons={manual:'Остановлено пользователем.',network:'Связь с Gemini прервана.',timeout:'Истекло время ожидания.',background:'Окно перевода приостановлено или потеряло связь.',auth:'Google отклонил подключение.'};
       end(reasons[m.reason] || 'Сеанс завершён в окне перевода.',false);return;
     }
     if(m.kind==='beat'){s.lastBeat=Date.now();return;}
     if(m.kind==='returnRequested'){s.returnRequested=true;return;}
     if(m.kind==='ready' && !s.geminiReady){
-      s.lastBeat=Date.now();s.geminiReady=true;s.deadline=Date.now()+60000;
+      s.lastBeat=Date.now();s.geminiReady=true;s.deadline=Infinity;
       label='Gemini готов. Вернитесь к ролику.';draw();return;
     }
+    if(m.kind==='rotating' && s.geminiReady){
+      if(!s.rotatingUntil)s.rotatingUntil=Date.now()+25000;
+      label='Gemini возобновляет соединение…';draw();return;
+    }
+    if(m.kind==='rotated' && s.rotatingUntil){
+      s.rotatingUntil=0;if(s.busy)s.turnDeadline=Date.now()+14000;
+      label='Перевод включён. Красная — остановить.';draw();return;
+    }
     if(m.kind!=='reply' || !s.running || !s.busy || m.seq!==s.busy)return;
+    s.busy=0;s.latency=(Date.now()-s.requestAt)/1000;s.totalRtt+=s.latency;s.received++;
+    if(m.silent===true){s.silent++;pump(s);draw();return;}
     if(!(m.pcm instanceof ArrayBuffer) || m.pcm.byteLength===0 || m.pcm.byteLength%2 || m.pcm.byteLength>960000){
       end('Недопустимый формат ответа.');return;
     }
-    s.busy=0;s.latency=(Date.now()-s.requestAt)/1000;
-    if(s.video.paused || s.video.currentTime-s.clipEnd>8){s.skipped++;draw();return;}
-    try{
-      var pcm=new Int16Array(m.pcm),ab=audioContext.createBuffer(1,pcm.length,24000),out=ab.getChannelData(0);
-      for(var i=0;i<pcm.length;i++)out[i]=pcm[i]/32768;
-      var node=audioContext.createBufferSource();node.buffer=ab;node.connect(audioContext.destination);
-      s.node=node;node.onended=function(){if(active===s && s.node===node){s.node=null;pump(s);}};
-      if(audioContext.state!=='running'){end('Воспроизведение приостановлено телевизором.');return;}
-      var mediaNow=s.video.currentTime;
-      var wait=Math.max(0,(s.clipStart-mediaNow)/s.video.playbackRate);
-      if(Date.now()+wait*1000>=s.deadline){end('Время пробы истекло до начала озвучки.');return;}
-      node.start(audioContext.currentTime+wait);s.played++;s.lag=mediaNow+wait*s.video.playbackRate-s.clipStart;s.maxLag=Math.max(s.maxLag,s.lag);draw();
-    }catch(err){end('Не удалось воспроизвести перевод.');}
+    if(s.video.currentTime-s.clipEnd>4 || s.replies.length>=2){s.skipped++;draw();return;}
+    s.replies.push({start:s.clipStart,end:s.clipEnd,pcm:m.pcm,offset:0});
+    playNext(s);pump(s);draw();
   });
   document.addEventListener('keydown',function(e){
     if(e.repeat || (e.keyCode!==403 && e.keyCode!==404))return;
